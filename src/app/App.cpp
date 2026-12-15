@@ -763,7 +763,12 @@ void App::drawUi() {
         } else if (mobile_) {
             ImGui::TextWrapped("Touch: the = button opens the game menu, >> turns fast-forward on or off, "
                                "and holding << rewinds the last 30 seconds.");
+#if defined(SDL_PLATFORM_IOS)
+            ImGui::TextWrapped("Files app: games and saves are in On My iPhone > PocketLink. Put games in the "
+                               "roms folder there, or tap \"Add a game\".");
+#else
             ImGui::TextWrapped("Back button: opens the game menu, or goes back a page.");
+#endif
             ImGui::TextWrapped("Controller: buttons work by position like a Game Boy (right = A, bottom = B). "
                                "The Home button opens the game menu, and the controller can move around menus. "
                                "Hold the left stick down to rewind.");
