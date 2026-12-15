@@ -23,7 +23,8 @@ public:
 
     // The console's picture (mGBA's 0x00BBGGRR pixels), scaled by a whole
     // number and centred, on black.
-    void drawGame(const uint32_t* pixels, int w, int h);
+    // filter: 0 sharp pixels, 1 smooth, 2 LCD grid (thin dark lines between pixels).
+    void drawGame(const uint32_t* pixels, int w, int h, int filter = 0);
     // A whole-screen picture in XRGB8888 (the menus drawn by the CPU).
     void drawScreen(const void* pixels, int w, int h, int pitch);
     // Tests: read back the screen as 0xAARRGGBB rows (top first).
@@ -37,7 +38,8 @@ private:
     void* ctx_ = nullptr;
     int w_ = 0, h_ = 0;
     unsigned prog_ = 0, gameTex_ = 0, uiTex_ = 0;
-    int locPos_ = -1, locUv_ = -1, locTex_ = -1, locBgr_ = -1;
+    int locPos_ = -1, locUv_ = -1, locTex_ = -1, locBgr_ = -1, locGrid_ = -1, locSize_ = -1;
+    int gameFilter_ = -1;
     int gameW_ = 0, gameH_ = 0, uiW_ = 0, uiH_ = 0;
     bool loadFunctions();
     bool buildProgram(std::string* error);

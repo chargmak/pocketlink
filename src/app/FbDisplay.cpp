@@ -144,8 +144,9 @@ void FbDisplay::flip(int target) {
     }
 }
 
-bool FbDisplay::blitGame(const uint32_t* pixels, int w, int h) {
+bool FbDisplay::blitGame(const uint32_t* pixels, int w, int h, int filter) {
     if (!map_ || rotate_ || w <= 0 || h <= 0) return false;
+    if (filter != 0 && !gl_.isOpen()) return false;
     const int scale = std::min(xres_ / w, yres_ / h);
     if (scale < 1) return false;
     const int ox = (xres_ - w * scale) / 2, oy = (yres_ - h * scale) / 2;
@@ -153,7 +154,7 @@ bool FbDisplay::blitGame(const uint32_t* pixels, int w, int h) {
     uint8_t* page = map_ + static_cast<size_t>(t) * yres_ * stride_;
     const uint64_t t0 = SDL_GetTicksNS();
     if (gl_.isOpen()) {
-        gl_.drawGame(pixels, w, h);
+        gl_.drawGame(pixels, w, h, filter);
         copyNs_ += SDL_GetTicksNS() - t0;
         bytes_ += static_cast<size_t>(w) * h * 4;
         ++frames_;
@@ -306,7 +307,7 @@ bool FbDisplay::open(const char*, std::string* error) {
 void FbDisplay::close() {}
 void FbDisplay::clear() {}
 void FbDisplay::present() {}
-bool FbDisplay::blitGame(const uint32_t*, int, int) { return false; }
+bool FbDisplay::blitGame(const uint32_t*, int, int, int) { return false; }
 void FbDisplay::takeStats(uint64_t* a, uint64_t* b, uint64_t* c, uint64_t* d) { *a = *b = *c = *d = 0; }
 }  // namespace pl
 #endif

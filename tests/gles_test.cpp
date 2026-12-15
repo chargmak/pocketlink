@@ -43,6 +43,22 @@ int main() {
     gl.readPixels(out.data());
     check(px(33, 65) == 0xFFFFFF, "next frame shows the change");
 
+    // LCD grid: the last of every 4 rows/columns is darker.
+    for (auto& p : game) p = 0x00FFFFFF;
+    gl.drawGame(game.data(), 240, 160, 2);
+    gl.readPixels(out.data());
+    check(px(32, 64) == 0xFFFFFF && px(35, 64) != 0xFFFFFF && (px(35, 64) & 0xFF) > 0x80, "LCD grid line between pixels");
+    // Smooth: a red/blue edge blends.
+    for (int y = 0; y < 160; ++y)
+        for (int x = 0; x < 240; ++x) game[y * 240 + x] = x < 120 ? 0x000000FF : 0x00FF0000;
+    gl.drawGame(game.data(), 240, 160, 1);
+    gl.readPixels(out.data());
+    const uint32_t mid = px(32 + 480, 300);
+    check((mid >> 16) > 0x10 && (mid & 0xFF) > 0x10, "smooth blends the edge");
+    gl.drawGame(game.data(), 240, 160, 0);
+    gl.readPixels(out.data());
+    check(px(32 + 480, 300) == 0x0000FF && px(32 + 479, 300) == 0xFF0000, "sharp again after smooth");
+
     // Menu screen in XRGB8888.
     std::vector<uint32_t> ui(static_cast<size_t>(W) * H, 0x00112233);
     ui[0] = 0x00FF8000;

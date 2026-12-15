@@ -273,8 +273,11 @@ void App::perf(uint64_t emuNs, uint64_t drawNs) {
     uint64_t copyNs = 0, flipNs = 0, frames = 0, bytes = 0;
     fb_.takeStats(&copyNs, &flipNs, &frames, &bytes);
     if (frames)
-        SDL_Log("screen: %llu frames, copy %.1f ms, flip %.1f ms, %.0f KB per frame", (unsigned long long) frames,
-                copyNs / 1e6 / frames, flipNs / 1e6 / frames, bytes / 1024.0 / frames);
+        SDL_Log("screen: %llu frames (%llu game only), copy %.1f ms, flip %.1f ms, %.0f KB per frame%s%s%s%s%s",
+                (unsigned long long) frames, (unsigned long long) perfDirect_, copyNs / 1e6 / frames,
+                flipNs / 1e6 / frames, bytes / 1024.0 / frames, showMenu_ ? ", menu" : "",
+                anyPageOpen() ? ", page" : "", filter_ ? ", filter" : "", conflict_ ? ", conflict" : "", osk_.open ? ", keyboard" : "");
+    perfDirect_ = 0;
 #endif
     perfFrame_ = frame;
     perfEmu_ = perfDraw_ = perfMaxDraw_ = perfLoops_ = 0;
@@ -480,13 +483,16 @@ void App::render() {
     {
         const bool linkNote = linked && (link_.desynced() || (linkWaitSinceNs_ && SDL_GetTicksNS() - linkWaitSinceNs_ > kNs / 2));
         const bool toastUp = !toast_.empty() && SDL_GetTicksNS() < toastUntil_;
-        if (hasScreen() && !showMenu_ && !anyPageOpen() && !osk_.open && !conflict_ && filter_ == 0 && !toastUp &&
+        if (hasScreen() && !showMenu_ && !anyPageOpen() && !osk_.open && !conflict_ && (filter_ == 0 || fb_.usingGpu()) && !toastUp &&
             !linkNote) {
             const int lp = link_.localPlayer();
             const int w = static_cast<int>(linked ? link_.engine().width(lp) : core_.width());
             const int h = static_cast<int>(linked ? link_.engine().height(lp) : core_.height());
             const uint32_t* px = linked ? link_.engine().pixels(lp) : core_.pixels();
-            if (fb_.blitGame(px, w, h)) return;
+            if (fb_.blitGame(px, w, h, filter_)) {
+                ++perfDirect_;
+                return;
+            }
         }
     }
 #endif

@@ -28,7 +28,7 @@ constexpr EGLint EGL_NONE = 0x3038, EGL_RED_SIZE = 0x3024, EGL_GREEN_SIZE = 0x30
                  EGL_RENDERABLE_TYPE = 0x3040, EGL_OPENGL_ES2_BIT = 0x0004, EGL_CONTEXT_CLIENT_VERSION = 0x3098,
                  EGL_WIDTH = 0x3057, EGL_HEIGHT = 0x3056;
 constexpr EGLenum EGL_OPENGL_ES_API = 0x30A0;
-constexpr GLenum GL_TEXTURE_2D = 0x0DE1, GL_RGBA = 0x1908, GL_UNSIGNED_BYTE = 0x1401,
+constexpr GLenum GL_LINEAR = 0x2601, GL_TEXTURE_2D = 0x0DE1, GL_RGBA = 0x1908, GL_UNSIGNED_BYTE = 0x1401,
                  GL_TEXTURE_MIN_FILTER = 0x2801, GL_TEXTURE_MAG_FILTER = 0x2800, GL_NEAREST = 0x2600,
                  GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_CLAMP_TO_EDGE = 0x812F,
                  GL_FRAGMENT_SHADER = 0x8B30, GL_VERTEX_SHADER = 0x8B31, GL_COMPILE_STATUS = 0x8B81,
@@ -75,6 +75,7 @@ struct Fns {
     GLint (*glGetAttribLocation)(GLuint, const GLchar*);
     GLint (*glGetUniformLocation)(GLuint, const GLchar*);
     void (*glUniform1i)(GLint, GLint);
+    void (*glUniform2f)(GLint, GLfloat, GLfloat);
     void (*glEnableVertexAttribArray)(GLuint);
     void (*glVertexAttribPointer)(GLuint, GLint, GLenum, unsigned char, GLsizei, const void*);
     void (*glViewport)(GLint, GLint, GLsizei, GLsizei);
@@ -104,9 +105,16 @@ precision mediump float;
 varying vec2 vUv;
 uniform sampler2D uTex;
 uniform int uBgr;
+uniform int uGrid;
+uniform vec2 uSize;
 void main() {
     vec3 c = texture2D(uTex, vUv).rgb;
-    gl_FragColor = vec4(uBgr == 1 ? c.bgr : c, 1.0);
+    if (uBgr == 1) c = c.bgr;
+    if (uGrid == 1) {
+        vec2 p = fract(vUv * uSize);
+        if (p.x > 0.75 || p.y > 0.75) c *= 0.7;
+    }
+    gl_FragColor = vec4(c, 1.0);
 }
 )";
 
@@ -134,7 +142,7 @@ bool GlesOutput::loadFunctions() {
     G(glTexSubImage2D); G(glPixelStorei); G(glCreateShader); G(glShaderSource); G(glCompileShader);
     G(glGetShaderiv); G(glGetShaderInfoLog); G(glCreateProgram); G(glAttachShader); G(glLinkProgram);
     G(glGetProgramiv); G(glDeleteShader); G(glDeleteProgram); G(glUseProgram); G(glGetAttribLocation);
-    G(glGetUniformLocation); G(glUniform1i); G(glEnableVertexAttribArray); G(glVertexAttribPointer);
+    G(glGetUniformLocation); G(glUniform1i); G(glUniform2f); G(glEnableVertexAttribArray); G(glVertexAttribPointer);
     G(glViewport); G(glClearColor); G(glClear); G(glActiveTexture); G(glDrawArrays); G(glReadPixels);
     G(glFinish);
 #undef E
@@ -241,6 +249,8 @@ bool GlesOutput::buildProgram(std::string* error) {
     locUv_ = f.glGetAttribLocation(prog_, "aUv");
     locTex_ = f.glGetUniformLocation(prog_, "uTex");
     locBgr_ = f.glGetUniformLocation(prog_, "uBgr");
+    locGrid_ = f.glGetUniformLocation(prog_, "uGrid");
+    locSize_ = f.glGetUniformLocation(prog_, "uSize");
     f.glUniform1i(locTex_, 0);
     f.glActiveTexture(GL_TEXTURE0);
     return locPos_ >= 0 && locUv_ >= 0;
@@ -263,9 +273,15 @@ void GlesOutput::drawQuad(unsigned tex, bool bgr, float x0, float y0, float x1, 
 
 void GlesOutput::swap() { f.eglSwapBuffers(dpy_, surf_); }
 
-void GlesOutput::drawGame(const uint32_t* pixels, int w, int h) {
+void GlesOutput::drawGame(const uint32_t* pixels, int w, int h, int filter) {
     if (!ctx_ || w <= 0 || h <= 0) return;
     f.glBindTexture(GL_TEXTURE_2D, gameTex_);
+    if (filter != gameFilter_) {
+        const GLint mode = filter == 1 ? GL_LINEAR : GL_NEAREST;
+        f.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mode);
+        f.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mode);
+        gameFilter_ = filter;
+    }
     if (w != gameW_ || h != gameH_) {
         f.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         gameW_ = w;
@@ -276,7 +292,11 @@ void GlesOutput::drawGame(const uint32_t* pixels, int w, int h) {
     const int scale = std::max(1, std::min(w_ / w, h_ / h));
     const float x0 = float(w_ - w * scale) / 2, y0 = float(h_ - h * scale) / 2;
     f.glClear(GL_COLOR_BUFFER_BIT);
+    const bool grid = filter == 2 && scale >= 3;
+    f.glUniform1i(locGrid_, grid ? 1 : 0);
+    f.glUniform2f(locSize_, float(w), float(h));
     drawQuad(gameTex_, false, x0, y0, x0 + w * scale, y0 + h * scale);
+    f.glUniform1i(locGrid_, 0);
     swap();
 }
 
@@ -322,6 +342,7 @@ void GlesOutput::close() {
     prog_ = gameTex_ = uiTex_ = 0;
     ctx_ = surf_ = dpy_ = nullptr;
     gameW_ = gameH_ = uiW_ = uiH_ = 0;
+    gameFilter_ = -1;
     // The libraries stay loaded: unloading GPU drivers is often unsafe.
 }
 
@@ -335,7 +356,7 @@ bool GlesOutput::open(bool, std::string* error) {
     return false;
 }
 void GlesOutput::close() {}
-void GlesOutput::drawGame(const uint32_t*, int, int) {}
+void GlesOutput::drawGame(const uint32_t*, int, int, int) {}
 void GlesOutput::drawScreen(const void*, int, int, int) {}
 bool GlesOutput::readPixels(uint32_t*) { return false; }
 }  // namespace pl

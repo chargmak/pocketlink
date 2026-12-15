@@ -28,7 +28,7 @@ public:
     // 0x00BBGGRR pixels) by a whole number straight onto the screen, skipping
     // the renderer. Returns false if it can't (rotated panel), so the caller
     // draws the normal way.
-    bool blitGame(const uint32_t* pixels, int w, int h);
+    bool blitGame(const uint32_t* pixels, int w, int h, int filter = 0);  // filter needs the GPU
     bool usingGpu() const { return gl_.isOpen(); }
     void clear();  // blank the screen (on exit, so the launcher redraws cleanly)
     // Time spent copying to the screen and flipping since the last call (for the log).
