@@ -21,6 +21,11 @@ jobs:
         run: cmake -S . -B build -A ${{ matrix.arch }} -DPL_BUILD_TESTS=${{ matrix.arch == 'x64' && 'ON' || 'OFF' }} -DPL_VERSION=0.1.${{ github.run_number }} -DPL_BUILD=${{ github.run_number }}
       - name: Build
         run: cmake --build build --config Release --parallel
+      - name: Check the exe needs no Visual C++ runtime DLLs
+        shell: pwsh
+        run: |
+          python -m pip install --quiet pefile
+          python -c "import pefile,sys; pe=pefile.PE('build/Release/pocketlink.exe'); dlls=[e.dll.decode().lower() for e in pe.DIRECTORY_ENTRY_IMPORT]; print('Imports:', ', '.join(dlls)); bad=[d for d in dlls if d.startswith(('vcruntime','msvcp','ucrtbase','api-ms-win-crt','concrt'))]; sys.exit('Needs runtime DLLs: '+', '.join(bad) if bad else 0)"
       - name: Online link over the real relay (Windows sockets + TLS)
         if: matrix.arch == 'x64'
         run: build/Release/link_session_test.exe https://pocketlink.stamatasdim.workers.dev tests/link_gba.gba 2
