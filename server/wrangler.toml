@@ -1,0 +1,13 @@
+name = "pocketlink"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+# Saves, save states and update files.
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "pocketlink-files"
+
+# Device tokens and short-lived pairing codes.
+[[kv_namespaces]]
+binding = "KV"
+id = "86402b5554ca4b16a74ebd5cff9bb5d8"
