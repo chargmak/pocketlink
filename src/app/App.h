@@ -44,7 +44,7 @@ private:
     // Save sync
     CorePaths corePaths() const;
     void syncOnLoad();
-    void applyCloudSave(const std::vector<uint8_t>& data);
+    bool applyCloudSave(const std::vector<uint8_t>& data, std::string* problem = nullptr);
     void backupFile(const std::string& path, const std::vector<uint8_t>* contents = nullptr);
     void startPush();
     void pushNow();  // blocking, used on exit / background / switching games

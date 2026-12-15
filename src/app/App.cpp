@@ -635,13 +635,20 @@ void App::importSave(const std::string& path) {
         return;
     }
     pushNow();
-    applyCloudSave(data);  // keeps a backup of the old save, then reloads the game
+    std::string problem;
+    bool ok = applyCloudSave(data, &problem);  // keeps a backup of the old save, then reloads the game
     if (audio_) SDL_ClearAudioStream(audio_);
     paused_ = false;
     if (mobile_) showMenu_ = false;  // phones: back to the game (on PC this is the menu bar)
     nextFrameNs_ = SDL_GetTicksNS();
     nextPushNs_ = 0;  // send it to the cloud soon, so other devices get it too
-    toast("Save imported. The game restarted with it (your old save was backed up).");
+    if (ok) {
+        toast("Save imported. The game restarted with it (your old save was backed up).");
+    } else {
+        toast("Import problem: " + problem);
+        toastUntil_ = SDL_GetTicksNS() + 8 * kNs;
+    }
+    SDL_Log("import %s: %zu bytes -> %s", path.c_str(), data.size(), ok ? "ok" : problem.c_str());
 }
 
 std::string App::importRom(const std::string& uri) {
@@ -763,15 +770,38 @@ void App::backupFile(const std::string& path, const std::vector<uint8_t>* conten
     }
 }
 
-void App::applyCloudSave(const std::vector<uint8_t>& data) {
+bool App::applyCloudSave(const std::vector<uint8_t>& data, std::string* problem) {
     // mGBA has the save file open, so swap it with the game unloaded.
     std::string rom = core_.romPath(), save = core_.savePath();
     backupFile(save);
     core_.unload();
-    SDL_SaveFile(save.c_str(), data.data(), data.size());
+    bool wrote = SDL_SaveFile(save.c_str(), data.data(), data.size());
+    std::string writeErr = wrote ? "" : SDL_GetError();
     std::string err;
-    if (!core_.load(rom, corePaths(), &err)) toast("Reload failed: " + err);
+    if (!core_.load(rom, corePaths(), &err)) {
+        toast("Reload failed: " + err);
+        if (problem) *problem = "the game didn't reload: " + err;
+        return false;
+    }
     core_.setAudioRate(audioRate_);
+    if (!wrote) {
+        if (problem) *problem = "couldn't write " + save + " (" + writeErr + ")";
+        return false;
+    }
+    // Check the game really sees the new save (its cartridge may hold less).
+    std::vector<uint8_t> now = core_.saveData();
+    size_t n = std::min(now.size(), data.size());
+    if (now.empty() || !std::equal(now.begin(), now.begin() + n, data.begin())) {
+        if (problem) *problem = "the game didn't take the new save";
+        return false;
+    }
+    if (now.size() + 64 < data.size()) {
+        if (problem)
+            *problem = "this game only keeps " + std::to_string(now.size() / 1024) + " KB of the " +
+                       std::to_string(data.size() / 1024) + " KB save. It's probably from a different game";
+        return false;
+    }
+    return true;
 }
 
 void App::startPush() {
