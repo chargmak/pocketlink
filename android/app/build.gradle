@@ -7,9 +7,6 @@ plugins {
 def plVersionCode = (System.getenv("PL_VERSION_CODE") ?: "1").toInteger()
 def plBuild = System.getenv("PL_VERSION_CODE") ?: "0"
 def plVersionName = System.getenv("PL_VERSION_NAME") ?: "0.1.0-dev"
-// CI: reuse compiled C/C++ between builds (only our own files change most times).
-def plLauncher = System.getenv("PL_CCACHE") ? ["-DCMAKE_C_COMPILER_LAUNCHER=ccache", "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache",
-                                             "-DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON"]  // ccache can't reuse those : []
 
 android {
     namespace = "app.pocketlink"
@@ -26,7 +23,7 @@ android {
             cmake {
                 arguments "-DANDROID_PLATFORM=android-24", "-DANDROID_STL=c++_static",
                           "-DPL_BUILD_TESTS=OFF",
-                          "-DPL_VERSION=${plVersionName}", "-DPL_BUILD=${plBuild}", *plLauncher
+                          "-DPL_VERSION=${plVersionName}", "-DPL_BUILD=${plBuild}"
                 abiFilters 'arm64-v8a', 'x86_64'
             }
         }

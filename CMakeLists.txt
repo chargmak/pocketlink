@@ -1,4 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
+# CI with ccache (PL_CCACHE=1): precompiled headers can't be reused from the cache.
+if(DEFINED ENV{PL_CCACHE})
+  set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
+endif()
 project(PocketLink VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)

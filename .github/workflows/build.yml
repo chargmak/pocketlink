@@ -79,6 +79,9 @@ jobs:
           fi
       - name: Build APK
         env:
+          # CMake picks these up from the environment (Gradle runs CMake for us).
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
           PL_CCACHE: "1"
           CCACHE_BASEDIR: ${{ github.workspace }}
           CCACHE_NOHASHDIR: "1"
@@ -192,11 +195,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: System packages (cached)
-        uses: awalsh128/cache-apt-pkgs-action@v1
-        with:
-          packages: ninja-build libasound2-dev qemu-user libc6-arm64-cross
-          version: brick-1
       - name: Compiler cache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
@@ -212,6 +210,8 @@ jobs:
           restore-keys: zig-0.17.1-
       - name: Tools
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev qemu-user libc6-arm64-cross
           [ -x /tmp/zigenv/bin/python ] || (python3 -m venv /tmp/zigenv && /tmp/zigenv/bin/pip install --quiet ziglang==0.17.1)
           mkdir -p $HOME/bin
           printf '#!/bin/sh\nexec /tmp/zigenv/bin/python -m ziglang "$@"\n' > $HOME/bin/zig
