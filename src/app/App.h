@@ -161,6 +161,9 @@ private:
         std::string error;
     };
     std::future<UpdateCheck> updateCheck_;
+    std::future<std::string> logSend_;  // handhelds: "Send log" (result: code or "error: ...")
+    std::string logResult_;
+    void sendLog();
     bool updateCheckManual_ = false;
     std::optional<UpdateInfo> update_;
     bool showUpdate_ = false;

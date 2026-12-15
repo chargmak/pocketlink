@@ -75,3 +75,15 @@ test("updates are public and 404 when missing", async () => {
   assert.equal((await call("/updates/manifest.json")).status, 404);
   assert.equal((await call("/updates/a%2F..%2Fx")).status, 400);
 });
+
+test("device logs", async () => {
+  const text = new TextEncoder().encode("perf: 600 loops\n");
+  const up = await call("/v1/logs", { method: "POST", body: text });
+  assert.equal(up.status, 200);
+  assert.match(up.data.code, /^[A-Z2-9]{6}$/);
+  const got = await call(`/v1/logs/${up.data.code.toLowerCase()}`);
+  assert.equal(got.status, 200);
+  assert.equal(new TextDecoder().decode(got.data), "perf: 600 loops\n");
+  assert.equal((await call("/v1/logs/ZZZZZZ")).status, 404);
+  assert.equal((await call("/v1/logs", { method: "POST", body: new Uint8Array(0) })).status, 400);
+});

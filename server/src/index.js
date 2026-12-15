@@ -18,6 +18,10 @@
 //   and receives [sender slot] + payload. The room sends JSON text messages
 //   {type:"welcome"|"players"|"error"} and players can send {type:"lock"} (host only).
 //
+// Diagnostics (public; the code is the secret)
+//   POST /v1/logs   body = text (<= 512 KB) -> { code }   a device's log, kept for 14 days
+//   GET  /v1/logs/:code                    -> text
+//
 // Auth: "Authorization: Bearer <token>". Only SHA-256(token) is stored.
 
 const KINDS = new Set(["save", "state"]);
@@ -49,6 +53,10 @@ async function route(req, env) {
   if (p === "/v1/health") return json({ ok: true });
   if (p.startsWith("/updates/") && (m === "GET" || m === "HEAD")) return serveUpdate(p.slice(9), env);
 
+  if (p === "/v1/logs" && m === "POST") return putLog(req, env);
+  const logm = p.match(/^\/v1\/logs\/([A-Za-z0-9]{6})$/);
+  if (logm && m === "GET") return getLog(logm[1].toUpperCase(), env);
+
   if (p === "/v1/link/rooms" && m === "POST") return createRoom(req, env);
   const lm = p.match(/^\/v1\/link\/rooms\/([A-Za-z0-9]{6})\/ws$/);
   if (lm) {
@@ -72,6 +80,29 @@ async function route(req, env) {
     if (m === "PUT") return putFile(req, group, kind, name, env);
   }
   throw new HttpError(404, "not found");
+}
+
+// ---------- device logs ----------
+
+const MAX_LOG = 512 * 1024;
+const LOG_TTL_MS = 14 * 24 * 3600 * 1000;
+
+async function putLog(req, env) {
+  const body = await req.arrayBuffer();
+  if (body.byteLength === 0) throw new HttpError(400, "empty log");
+  if (body.byteLength > MAX_LOG) throw new HttpError(413, "log too large");
+  const code = randomCode();
+  await env.FILES.put(`logs/${code}.txt`, body, {
+    httpMetadata: { contentType: "text/plain; charset=utf-8" },
+    customMetadata: { device: (req.headers.get("user-agent") || "").slice(0, 100) },
+  });
+  return json({ code });
+}
+
+async function getLog(code, env) {
+  const obj = await env.FILES.get(`logs/${code}.txt`);
+  if (!obj || Date.now() - obj.uploaded.getTime() > LOG_TTL_MS) throw new HttpError(404, "no such log");
+  return new Response(obj.body, { headers: { "content-type": "text/plain; charset=utf-8" } });
 }
 
 // ---------- helpers ----------

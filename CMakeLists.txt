@@ -131,7 +131,8 @@ target_link_libraries(pl_link PUBLIC pl_core pl_sync)
 # ---- App ----
 set(PL_APP_SOURCES
   src/app/main.cpp src/app/App.cpp src/app/Input.cpp src/app/Paths.cpp src/app/TouchControls.cpp
-  src/app/MobileUi.cpp src/app/LinkUi.cpp src/app/CheatsUi.cpp src/app/HandheldUi.cpp src/app/FbDisplay.cpp)
+  src/app/MobileUi.cpp src/app/LinkUi.cpp src/app/CheatsUi.cpp src/app/HandheldUi.cpp src/app/FbDisplay.cpp
+  src/app/GlesOutput.cpp)
 if(ANDROID)
   # SDLActivity loads libmain.so and calls SDL_main.
   add_library(pocketlink SHARED ${PL_APP_SOURCES})
@@ -142,6 +143,7 @@ endif()
 target_link_libraries(pocketlink PRIVATE pl_core pl_sync pl_link imgui SDL3::SDL3-static)
 if(PL_PLATFORM STREQUAL "brick")
   target_compile_definitions(pocketlink PRIVATE PL_BRICK)
+  target_link_libraries(pocketlink PRIVATE ${CMAKE_DL_LIBS})  # GPU libraries are loaded at run time
   target_link_options(pocketlink PRIVATE -s)  # smaller download for the device
 endif()
 if(MSVC)
@@ -166,4 +168,10 @@ if(PL_BUILD_TESTS)
   target_link_libraries(link_session_test PRIVATE pl_link)
   add_executable(update_test tests/update_test.cpp)
   target_link_libraries(update_test PRIVATE pl_sync)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT ANDROID)
+    # GPU screen output, drawn off-screen (needs libEGL/libGLESv2, e.g. Mesa).
+    add_executable(gles_test tests/gles_test.cpp src/app/GlesOutput.cpp)
+    target_include_directories(gles_test PRIVATE src)
+    target_link_libraries(gles_test PRIVATE SDL3::SDL3-static ${CMAKE_DL_LIBS})
+  endif()
 endif()

@@ -78,7 +78,15 @@ bool FbDisplay::open(const char* device, std::string* error) {
     int w = rotate_ ? yres_ : xres_, h = rotate_ ? xres_ : yres_;
     surface_ = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_XRGB8888);
     if (!surface_) return fail("out of memory");
-    benchmark();
+    // Prefer the GPU: filling this framebuffer from the CPU is slow on the
+    // Brick. PL_GL=0 turns it off; PL_GL_PBUFFER=1 tests it off-screen.
+    const char* glEnv = std::getenv("PL_GL");
+    if (!rotate_ && !(glEnv && glEnv[0] == '0')) {
+        std::string glErr;
+        const char* pb = std::getenv("PL_GL_PBUFFER");
+        if (!gl_.open(pb && pb[0] == '1', &glErr)) SDL_Log("GPU drawing not available: %s", glErr.c_str());
+    }
+    if (!gl_.isOpen()) benchmark();
     SDL_Log("Screen %s: %dx%d, %d bpp (r%d g%d b%d), stride %d, %d page(s)%s", device, xres_, yres_, bpp_, rOff_,
             gOff_, bOff_, stride_, pages_, rotate_ ? ", rotated" : "");
     return true;
@@ -144,6 +152,13 @@ bool FbDisplay::blitGame(const uint32_t* pixels, int w, int h) {
     const int t = target();
     uint8_t* page = map_ + static_cast<size_t>(t) * yres_ * stride_;
     const uint64_t t0 = SDL_GetTicksNS();
+    if (gl_.isOpen()) {
+        gl_.drawGame(pixels, w, h);
+        copyNs_ += SDL_GetTicksNS() - t0;
+        bytes_ += static_cast<size_t>(w) * h * 4;
+        ++frames_;
+        return true;
+    }
     bool all = pages_ > 1;  // with two pages each one is a frame behind: redraw everything
     if (w != lastW_ || h != lastH_) {
         lastW_ = w;
@@ -206,6 +221,7 @@ bool FbDisplay::blitGame(const uint32_t* pixels, int w, int h) {
 }
 
 void FbDisplay::close() {
+    gl_.close();
     delete[] row_;
     row_ = nullptr;
     rowCap_ = 0;
@@ -218,6 +234,7 @@ void FbDisplay::close() {
 }
 
 void FbDisplay::clear() {
+    gl_.close();  // hand the screen back before blanking it
     if (!map_) return;
     std::memset(map_, 0, mapSize_);
 }
@@ -229,6 +246,13 @@ void FbDisplay::present() {
     const uint8_t* src = static_cast<const uint8_t*>(surface_->pixels);
     lastW_ = 0;  // the fast path must redraw its borders next time
     const uint64_t t0 = SDL_GetTicksNS();
+    if (gl_.isOpen()) {
+        gl_.drawScreen(surface_->pixels, surface_->w, surface_->h, surface_->pitch);
+        copyNs_ += SDL_GetTicksNS() - t0;
+        bytes_ += static_cast<size_t>(surface_->pitch) * surface_->h;
+        ++frames_;
+        return;
+    }
     const int sp = surface_->pitch;
     const bool plain32 = bpp_ == 32 && rOff_ == 16 && gOff_ == 8 && bOff_ == 0;
 

@@ -6,6 +6,8 @@
 
 #include <SDL3/SDL.h>
 
+#include "app/GlesOutput.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -27,6 +29,7 @@ public:
     // the renderer. Returns false if it can't (rotated panel), so the caller
     // draws the normal way.
     bool blitGame(const uint32_t* pixels, int w, int h);
+    bool usingGpu() const { return gl_.isOpen(); }
     void clear();  // blank the screen (on exit, so the launcher redraws cleanly)
     // Time spent copying to the screen and flipping since the last call (for the log).
     void takeStats(uint64_t* copyNs, uint64_t* flipNs, uint64_t* frames, uint64_t* bytes);
@@ -44,6 +47,7 @@ private:
     int lastW_ = 0, lastH_ = 0, clearPages_ = 0;
     uint32_t* row_ = nullptr;
     size_t rowCap_ = 0;
+    GlesOutput gl_;          // drawing through the GPU, when it works
     bool useWrite_ = false;  // write() to the device instead of storing into the mapping
     uint64_t copyNs_ = 0, flipNs_ = 0, frames_ = 0, bytes_ = 0;
     std::vector<uint32_t> prev_;  // last game picture, to skip rows that didn't change

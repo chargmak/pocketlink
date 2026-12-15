@@ -10,6 +10,10 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <sstream>
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <unistd.h>
+#endif
 
 #include "net/Http.h"
 #include "net/WebSocket.h"
@@ -26,7 +30,23 @@ const SDL_DialogFileFilter kRomFilters[] = {
 };
 }  // namespace
 
+#if defined(PL_BRICK)
+namespace {
+// The Brick's log goes to a file on the SD card. Write each line through at
+// once: the player may switch the Brick off instead of quitting, and the text
+// would otherwise never reach the card.
+void SDLCALL logToFile(void*, int, SDL_LogPriority, const char* message) {
+    std::fprintf(stderr, "%s\n", message);
+    std::fflush(stderr);
+    fdatasync(STDERR_FILENO);
+}
+}  // namespace
+#endif
+
 bool App::init(int argc, char** argv) {
+#if defined(PL_BRICK)
+    SDL_SetLogOutputFunction(logToFile, nullptr);
+#endif
     SDL_SetAppMetadata("PocketLink", updater::currentVersion(), "app.pocketlink");
 #if defined(PL_BRICK)
     // No window system: SDL draws into memory, we copy it to the screen.
@@ -724,6 +744,18 @@ void App::drawUi() {
             ImGui::TextWrapped("Optional BIOS files go in: %s (gba_bios.bin, gb_bios.bin, gbc_bios.bin)",
                                paths_.bios.c_str());
         }
+        if (handheld_) {
+            ImGui::Separator();
+            if (logSend_.valid()) {
+                ImGui::TextUnformatted("Sending the log...");
+            } else if (ImGui::Button("Send log")) {
+                sendLog();
+            }
+            if (!logResult_.empty()) {
+                ImGui::SameLine();
+                ImGui::TextWrapped("%s", logResult_.c_str());
+            }
+        }
         ImGui::Separator();
         ImGui::TextDisabled("PocketLink %s", updater::currentVersion());
         if (core_.loaded()) ImGui::TextDisabled("Running as: %s", core_.modelName().c_str());
@@ -1150,8 +1182,41 @@ void App::startUpdateCheck(bool manual) {
     });
 }
 
+// Handhelds: send log.txt to our server so it can be read without taking out
+// the SD card. The player passes on the short code shown.
+void App::sendLog() {
+    std::string server = serverUrl();
+    std::string path = paths_.data + "log.txt";
+    logResult_.clear();
+    std::fflush(stderr);
+    logSend_ = std::async(std::launch::async, [server, path] {
+        std::ifstream f(path, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        std::string text = ss.str();
+        if (text.empty()) return std::string("error: the log is empty");
+        if (text.size() > 500 * 1024) text = text.substr(text.size() - 500 * 1024);
+        net::Request r;
+        r.method = "POST";
+        r.url = server + "/v1/logs";
+        r.headers["content-type"] = "text/plain";
+        r.headers["user-agent"] = std::string("PocketLink/") + updater::currentVersion();
+        r.body.assign(text.begin(), text.end());
+        net::Response resp = net::send(r);
+        if (!resp.ok()) return "error: " + (resp.error.empty() ? "server said " + std::to_string(resp.status) : resp.error);
+        std::string body = resp.text();
+        size_t k = body.find("\"code\":\"");
+        if (k == std::string::npos) return std::string("error: unexpected answer");
+        return body.substr(k + 8, 6);
+    });
+}
+
 void App::pollUpdates() {
     using namespace std::chrono_literals;
+    if (logSend_.valid() && logSend_.wait_for(0s) == std::future_status::ready) {
+        std::string r = logSend_.get();
+        logResult_ = r.rfind("error: ", 0) == 0 ? "Couldn't send it: " + r.substr(7) : "Sent. Your code is " + r;
+    }
     if (updateCheck_.valid() && updateCheck_.wait_for(0s) == std::future_status::ready) {
         UpdateCheck c = updateCheck_.get();
         if (c.info) {
