@@ -11,6 +11,7 @@
 #include <ctime>
 #include <fstream>
 #include <sstream>
+#include <thread>
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <unistd.h>
 #endif
@@ -46,6 +47,15 @@ void SDLCALL logToFile(void*, int, SDL_LogPriority, const char* message) {
 bool App::init(int argc, char** argv) {
 #if defined(PL_BRICK)
     SDL_SetLogOutputFunction(logToFile, nullptr);
+    // Players switch the Brick off instead of quitting; anything still only
+    // in memory then never reaches the SD card (and FAT can get damaged).
+    // Push saves and settings to the card every few seconds, off the game thread.
+    std::thread([] {
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(3));
+            ::sync();
+        }
+    }).detach();
 #endif
     SDL_SetAppMetadata("PocketLink", updater::currentVersion(), "app.pocketlink");
 #if defined(PL_BRICK)
