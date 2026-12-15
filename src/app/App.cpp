@@ -638,7 +638,7 @@ void App::importSave(const std::string& path) {
     applyCloudSave(data);  // keeps a backup of the old save, then reloads the game
     if (audio_) SDL_ClearAudioStream(audio_);
     paused_ = false;
-    showMenu_ = false;
+    if (mobile_) showMenu_ = false;  // phones: back to the game (on PC this is the menu bar)
     nextFrameNs_ = SDL_GetTicksNS();
     nextPushNs_ = 0;  // send it to the cloud soon, so other devices get it too
     toast("Save imported. The game restarted with it (your old save was backed up).");
