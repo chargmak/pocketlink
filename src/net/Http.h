@@ -1,5 +1,6 @@
 // Minimal blocking HTTPS client with a native backend per platform:
-// WinHTTP (Windows), HttpURLConnection via JNI (Android), libcurl (Linux/handhelds).
+// WinHTTP (Windows), HttpURLConnection via JNI (Android), libcurl (Linux PCs),
+// our own sockets + mbedTLS (handhelds such as the TrimUI Brick).
 #pragma once
 
 #include <cstdint>

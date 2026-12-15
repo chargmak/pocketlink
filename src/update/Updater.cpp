@@ -10,6 +10,12 @@
 #include "net/Http.h"
 #include "sync/Sha256.h"
 
+#if defined(PL_BRICK)
+#include <sys/stat.h>
+#include <unistd.h>
+#include <cstdio>
+#include <fstream>
+#endif
 #if defined(_WIN32)
 #include <windows.h>
 #elif defined(__ANDROID__)
@@ -38,6 +44,8 @@ const char* platformKey() {
     return "windows-x64";
 #elif defined(__ANDROID__)
     return "android";
+#elif defined(PL_BRICK)
+    return "trimui-brick";
 #else
     return "";
 #endif
@@ -211,6 +219,42 @@ bool install(const std::string& path, std::string* error) {
     env->DeleteLocalRef(cls);
     env->DeleteLocalRef(activity);
     return ok;
+}
+
+void cleanupAfterUpdate() {}
+
+#elif defined(PL_BRICK)
+// The app is one file in its folder on the SD card: put the new one in its
+// place (Linux lets a running program be replaced) and let launch.sh start it
+// again (exit code 42).
+bool install(const std::string& path, std::string* error) {
+    char self[4096];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (n <= 0) {
+        if (error) *error = "can't find the app";
+        return false;
+    }
+    self[n] = 0;
+    std::string next = std::string(self) + ".new";
+    // Copy next to the app first (the download may be on another drive), then swap.
+    std::ifstream in(path, std::ios::binary);
+    std::ofstream out(next, std::ios::binary | std::ios::trunc);
+    out << in.rdbuf();
+    out.close();
+    if (!in || !out) {
+        if (error) *error = "can't write the update to the SD card";
+        std::remove(next.c_str());
+        return false;
+    }
+    chmod(next.c_str(), 0755);
+    if (std::rename(next.c_str(), self) != 0) {
+        if (error) *error = "can't replace the app";
+        std::remove(next.c_str());
+        return false;
+    }
+    sync();  // SD cards: make sure it's really written before anyone powers off
+    std::remove(path.c_str());
+    return true;
 }
 
 void cleanupAfterUpdate() {}

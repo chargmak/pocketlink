@@ -1,0 +1,7 @@
+{
+  "label": "PocketLink",
+  "icon": "icon.png",
+  "iconsel": "icon.png",
+  "launch": "launch.sh",
+  "description": "Game Boy and GBA with online link and save sync"
+}

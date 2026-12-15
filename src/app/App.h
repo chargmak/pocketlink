@@ -1,12 +1,14 @@
 #pragma once
 
 #include <SDL3/SDL.h>
+#include <imgui.h>
 
 #include <deque>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "app/FbDisplay.h"
 #include "app/Input.h"
 #include "app/Paths.h"
 #include "app/TouchControls.h"
@@ -19,11 +21,18 @@
 
 namespace pl {
 
+// What a text field accepts (shapes the handheld on-screen keyboard).
+struct TextKind {
+    bool upperOnly = false;  // codes: capitals and digits
+    bool multiline = false;  // cheat codes
+};
+
 class App {
 public:
     bool init(int argc, char** argv);
     void run();
     void shutdown();
+    int exitCode() const { return restart_ ? 42 : 0; }  // 42: launch.sh starts the app again (after an update)
 
     // Called from the file dialog callback (may be another thread).
     void requestOpen(const std::string& path);
@@ -79,6 +88,17 @@ private:
     void drawCheats();
     void drawFilterChoice();
     bool bigButton(const char* label, float widthFrac = 1.0f);
+    // Handhelds with only buttons (TrimUI Brick): games from the SD card,
+    // an on-screen keyboard, button hints.
+    bool textField(const char* label, const char* id, char* buf, size_t size, TextKind kind = {});
+    void drawKeyboard();
+    void drawButtonHints(const char* text);
+    ImVec2 pageSize() const;
+    void scanSdCardGames();
+    void quitToLauncher();
+    bool anyPageOpen() const {
+        return showSync_ || showUpdate_ || showAbout_ || showDisplay_ || showLink_ || showCheats_;
+    }
     void closeGame();
     bool closeTopPage();
     void stepEmulation();
@@ -104,6 +124,17 @@ private:
     Input input_;
     TouchControls touch_;
     bool mobile_ = false;
+    bool handheld_ = false;  // buttons only, no touch, no keyboard (TrimUI Brick)
+    FbDisplay fb_;
+    struct Keyboard {
+        bool open = false;
+        char* buf = nullptr;
+        size_t size = 0;
+        std::string label;
+        TextKind kind;
+        bool shift = true;
+        bool focusFirst = false;
+    } osk_;
     bool pausedByBackground_ = false;
     std::vector<std::string> library_;
     Rect gameRect_;
@@ -135,6 +166,7 @@ private:
     std::string updateError_;
 
     bool running_ = true;
+    bool restart_ = false;
     bool paused_ = false;
     bool fastForward_ = false;   // toggled
     bool holdFast_ = false;      // Tab held

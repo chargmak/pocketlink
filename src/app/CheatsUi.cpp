@@ -36,10 +36,19 @@ void App::drawCheats() {
     ImGui::SeparatorText("Add a cheat");
     if (mobile_) ImGui::TextUnformatted("Name");
     ImGui::SetNextItemWidth(mobile_ ? -1.0f : 300 * scale);
-    ImGui::InputText(mobile_ ? "##cname" : "Name", cheatName_, sizeof(cheatName_));
-    if (mobile_) ImGui::TextUnformatted("Code (one per line)");
-    ImGui::InputTextMultiline(mobile_ ? "##ccode" : "Code", cheatCode_, sizeof(cheatCode_),
-                              ImVec2(mobile_ ? -1.0f : 300 * scale, ImGui::GetTextLineHeight() * 5));
+    if (handheld_) {
+        textField("Cheat name", "##cname", cheatName_, sizeof(cheatName_));
+        ImGui::TextUnformatted("Code (one per line)");
+        TextKind code;
+        code.upperOnly = true;
+        code.multiline = true;
+        textField("Cheat code", "##ccode", cheatCode_, sizeof(cheatCode_), code);
+    } else {
+        ImGui::InputText(mobile_ ? "##cname" : "Name", cheatName_, sizeof(cheatName_));
+        if (mobile_) ImGui::TextUnformatted("Code (one per line)");
+        ImGui::InputTextMultiline(mobile_ ? "##ccode" : "Code", cheatCode_, sizeof(cheatCode_),
+                                  ImVec2(mobile_ ? -1.0f : 300 * scale, ImGui::GetTextLineHeight() * 5));
+    }
     if (button("Add cheat")) {
         cheatError_.clear();
         std::string name = cheatName_[0] ? cheatName_ : "Cheat " + std::to_string(list.size() + 1);

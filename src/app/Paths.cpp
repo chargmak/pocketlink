@@ -13,9 +13,16 @@ static std::string ensureDir(const std::string& path) {
 
 AppPaths AppPaths::create() {
     AppPaths p;
-    char* pref = SDL_GetPrefPath("PocketLink", "PocketLink");
-    p.data = pref ? pref : "./";
-    SDL_free(pref);
+    if (const char* dir = SDL_getenv("PL_DATA_DIR")) {  // handhelds: a folder on the SD card (launch.sh)
+        std::string d = dir;
+        if (!d.empty() && d.back() != '/' && d.back() != '\\') d += '/';
+        SDL_CreateDirectory(d.c_str());
+        p.data = d;
+    } else {
+        char* pref = SDL_GetPrefPath("PocketLink", "PocketLink");
+        p.data = pref ? pref : "./";
+        SDL_free(pref);
+    }
     p.saves = ensureDir(p.data + "saves");
     p.states = ensureDir(p.data + "states");
     p.roms = ensureDir(p.data + "roms");

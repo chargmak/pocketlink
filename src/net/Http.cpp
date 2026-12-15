@@ -12,6 +12,10 @@
 #include <jni.h>
 #elif defined(PL_HAVE_CURL)
 #include <curl/curl.h>
+#else
+#include <cstdlib>
+#include <cstring>
+#include "net/Stream.h"
 #endif
 
 namespace pl::net {
@@ -274,11 +278,96 @@ Response send(const Request& req) {
 }
 
 #else
+// ------------------------------------------ Own sockets + mbedTLS (handhelds)
 void initPlatform() {}
-Response send(const Request&) {
-    Response r;
-    r.error = "networking not available in this build";
-    return r;
+
+static Response sendOnce(const Request& req, std::string* redirect) {
+    Response res;
+    Url u;
+    if (!parseUrl(req.url, &u)) {
+        res.error = "bad address";
+        return res;
+    }
+    Stream s;
+    if (!s.connect(u.host, u.port, u.tls, &res.error, req.timeoutSeconds * 1000)) return res;
+    std::string head = req.method + " " + u.path + " HTTP/1.1\r\nHost: " + u.hostHeader() +
+                       "\r\nUser-Agent: PocketLink/1\r\nConnection: close\r\nAccept-Encoding: identity\r\n";
+    for (const auto& [k, v] : req.headers) head += k + ": " + v + "\r\n";
+    if (!req.body.empty() || req.method == "PUT" || req.method == "POST")
+        head += "Content-Length: " + std::to_string(req.body.size()) + "\r\n";
+    head += "\r\n";
+    if (!s.writeAll(head.data(), head.size()) || (!req.body.empty() && !s.writeAll(req.body.data(), req.body.size()))) {
+        res.error = "connection lost";
+        return res;
+    }
+    // Read everything (Connection: close), then split head and body.
+    std::vector<uint8_t> all;
+    uint8_t buf[16384];
+    for (;;) {
+        size_t n = s.readSome(buf, sizeof buf);
+        if (!n) break;
+        all.insert(all.end(), buf, buf + n);
+    }
+    std::string text(all.begin(), all.end());
+    size_t end = text.find("\r\n\r\n");
+    if (end == std::string::npos || text.compare(0, 5, "HTTP/") != 0) {
+        res.error = all.empty() ? "no reply from the server" : "bad reply from the server";
+        return res;
+    }
+    size_t sp = text.find(' ');
+    res.status = std::atoi(text.c_str() + sp + 1);
+    size_t pos = text.find("\r\n") + 2;
+    while (pos < end) {
+        size_t eol = text.find("\r\n", pos);
+        std::string line = text.substr(pos, eol - pos);
+        size_t colon = line.find(':');
+        if (colon != std::string::npos) {
+            std::string v = line.substr(colon + 1);
+            v.erase(0, v.find_first_not_of(' '));
+            res.headers[lower(line.substr(0, colon))] = v;
+        }
+        pos = eol + 2;
+    }
+    std::vector<uint8_t> body(all.begin() + static_cast<long>(end + 4), all.end());
+    if (lower(res.headers["transfer-encoding"]).find("chunked") != std::string::npos) {
+        std::vector<uint8_t> out;
+        size_t i = 0;
+        while (i < body.size()) {
+            size_t eol = i;
+            while (eol + 1 < body.size() && !(body[eol] == '\r' && body[eol + 1] == '\n')) ++eol;
+            size_t len = std::strtoul(std::string(body.begin() + static_cast<long>(i), body.begin() + static_cast<long>(eol)).c_str(), nullptr, 16);
+            i = eol + 2;
+            if (len == 0 || i + len > body.size()) break;
+            out.insert(out.end(), body.begin() + static_cast<long>(i), body.begin() + static_cast<long>(i + len));
+            i += len + 2;
+        }
+        body.swap(out);
+    } else if (res.headers.count("content-length")) {
+        size_t len = std::strtoul(res.headers["content-length"].c_str(), nullptr, 10);
+        if (body.size() > len) body.resize(len);
+    }
+    res.body.swap(body);
+    if (res.status >= 300 && res.status < 400 && res.headers.count("location")) *redirect = res.headers["location"];
+    return res;
+}
+
+Response send(const Request& req) {
+    Request r = req;
+    for (int hops = 0;; ++hops) {
+        std::string next;
+        Response res = sendOnce(r, &next);
+        if (next.empty() || hops >= 3) return res;
+        if (next[0] == '/') {  // same server
+            Url u;
+            parseUrl(r.url, &u);
+            next = (u.tls ? "https://" : "http://") + u.hostHeader() + next;
+        }
+        r.url = next;
+        if (res.status == 303) {
+            r.method = "GET";
+            r.body.clear();
+        }
+    }
 }
 #endif
 

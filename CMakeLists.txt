@@ -17,6 +17,33 @@ set(M_CORE_GB ON CACHE BOOL "" FORCE)
 set(M_CORE_GBA ON CACHE BOOL "" FORCE)
 add_subdirectory(external/mgba EXCLUDE_FROM_ALL)
 
+# ---- Device builds ----
+# brick: TrimUI Brick (and other TrimUI tg5040 handhelds). Built with
+# tools/brick/toolchain.cmake. SDL draws into memory and the app copies
+# frames to the screen itself (/dev/fb0): the device's GPU driver only
+# works with TrimUI's own SDL2.
+set(PL_PLATFORM "" CACHE STRING "Device build: empty (normal) or brick")
+if(PL_PLATFORM STREQUAL "brick")
+  foreach(opt X11 WAYLAND KMSDRM OPENGL OPENGLES VULKAN RENDER_GPU GPU PULSEAUDIO PIPEWIRE JACK SNDIO
+              DBUS IBUS LIBUDEV HIDAPI HIDAPI_LIBUSB LIBURING OSS DISKAUDIO DUMMYAUDIO DUMMYVIDEO CAMERA)
+    set(SDL_${opt} OFF CACHE BOOL "" FORCE)
+  endforeach()
+  set(SDL_OFFSCREEN ON CACHE BOOL "" FORCE)
+  set(SDL_UNIX_CONSOLE_BUILD ON CACHE BOOL "" FORCE)
+  set(SDL_ALSA ON CACHE BOOL "" FORCE)
+  set(SDL_ALSA_SHARED ON CACHE BOOL "" FORCE)
+  # ALSA is loaded at run time from the device; SDL only needs the headers
+  # and the library's name (libasound.so.2), so give it a stand-in file.
+  set(PL_ALSA_INCLUDE "" CACHE PATH "Folder with alsa/asoundlib.h")
+  set(_fake ${CMAKE_CURRENT_BINARY_DIR}/fake-alsa)
+  file(WRITE ${_fake}/libasound.so.2.0.0 "")
+  file(CREATE_LINK libasound.so.2.0.0 ${_fake}/libasound.so.2 SYMBOLIC)
+  file(CREATE_LINK libasound.so.2 ${_fake}/libasound.so SYMBOLIC)
+  set(ALSA_INCLUDE_DIR ${PL_ALSA_INCLUDE} CACHE PATH "" FORCE)
+  set(ALSA_LIBRARY ${_fake}/libasound.so CACHE FILEPATH "" FORCE)
+  set(ASOUND_LIB ${_fake}/libasound.so CACHE FILEPATH "" FORCE)
+endif()
+
 # ---- SDL3 (static) ----
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
@@ -84,13 +111,16 @@ if(WIN32)
   target_link_libraries(pl_sync PRIVATE winhttp ws2_32 crypt32)
 elseif(ANDROID)
   target_link_libraries(pl_sync PRIVATE SDL3::SDL3-static)
+elseif(PL_PLATFORM STREQUAL "brick")
+  # HTTPS through src/net/Stream.cpp (no libcurl on the device)
+  target_compile_definitions(pl_sync PRIVATE PL_BRICK)
 else()
   find_package(CURL)
   if(CURL_FOUND)
     target_link_libraries(pl_sync PRIVATE CURL::libcurl)
     target_compile_definitions(pl_sync PRIVATE PL_HAVE_CURL)
   else()
-    message(WARNING "libcurl not found: save sync disabled in this build")
+    message(STATUS "libcurl not found: using our own HTTPS client")
   endif()
 endif()
 
@@ -101,7 +131,7 @@ target_link_libraries(pl_link PUBLIC pl_core pl_sync)
 # ---- App ----
 set(PL_APP_SOURCES
   src/app/main.cpp src/app/App.cpp src/app/Input.cpp src/app/Paths.cpp src/app/TouchControls.cpp
-  src/app/MobileUi.cpp src/app/LinkUi.cpp src/app/CheatsUi.cpp)
+  src/app/MobileUi.cpp src/app/LinkUi.cpp src/app/CheatsUi.cpp src/app/HandheldUi.cpp src/app/FbDisplay.cpp)
 if(ANDROID)
   # SDLActivity loads libmain.so and calls SDL_main.
   add_library(pocketlink SHARED ${PL_APP_SOURCES})
@@ -110,6 +140,10 @@ else()
   add_executable(pocketlink WIN32 ${PL_APP_SOURCES})
 endif()
 target_link_libraries(pocketlink PRIVATE pl_core pl_sync pl_link imgui SDL3::SDL3-static)
+if(PL_PLATFORM STREQUAL "brick")
+  target_compile_definitions(pocketlink PRIVATE PL_BRICK)
+  target_link_options(pocketlink PRIVATE -s)  # smaller download for the device
+endif()
 if(MSVC)
   target_compile_options(pocketlink PRIVATE /W4 /utf-8)
 else()

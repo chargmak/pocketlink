@@ -28,10 +28,21 @@ const SDL_DialogFileFilter kRomFilters[] = {
 
 bool App::init(int argc, char** argv) {
     SDL_SetAppMetadata("PocketLink", updater::currentVersion(), "app.pocketlink");
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
+#if defined(PL_BRICK)
+    // No window system: SDL draws into memory, we copy it to the screen.
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    handheld_ = true;
+#endif
+    if (SDL_getenv("PL_DEBUG_HANDHELD")) handheld_ = true;  // preview the Brick UI on a PC
+    if (handheld_) {
+        mobile_ = true;
+        showMenu_ = false;
+    }
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return false;
     }
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) SDL_Log("No sound: %s", SDL_GetError());  // play on without it
 #if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
     mobile_ = true;
     showMenu_ = false;
@@ -47,6 +58,9 @@ bool App::init(int argc, char** argv) {
     if (sync_->deviceName().empty()) {
         std::string def = SDL_GetPlatform();
         if (def == "Windows") def = "Windows PC";
+#if defined(PL_BRICK)
+        def = "TrimUI Brick";
+#endif
         sync_->setDeviceName(def);
     }
     SDL_strlcpy(serverBuf_, sync_->paired() ? sync_->server().c_str() : PL_SERVER_URL, sizeof(serverBuf_));
@@ -57,13 +71,29 @@ bool App::init(int argc, char** argv) {
     if (updater::currentBuild() > 0 && *updater::platformKey()) startUpdateCheck(false);
 
     SDL_WindowFlags wflags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if (mobile_) wflags |= SDL_WINDOW_FULLSCREEN;
-    window_ = SDL_CreateWindow("PocketLink", 240 * scale_, 160 * scale_ + 20, wflags);
+    if (mobile_ && !handheld_) wflags |= SDL_WINDOW_FULLSCREEN;
+    int winW = 240 * scale_, winH = 160 * scale_ + 20;
+#if defined(PL_BRICK)
+    std::string fbError;
+    if (!fb_.open(SDL_getenv("PL_FB") ? SDL_getenv("PL_FB") : "/dev/fb0", &fbError)) {
+        SDL_Log("Screen: %s", fbError.c_str());
+        return false;
+    }
+    winW = fb_.width();
+    winH = fb_.height();
+#else
+    if (handheld_) winW = 1024, winH = 768;
+#endif
+    window_ = SDL_CreateWindow("PocketLink", winW, winH, handheld_ ? 0 : wflags);
     if (!window_) {
         SDL_Log("SDL_CreateWindow failed: %s", SDL_GetError());
         return false;
     }
+#if defined(PL_BRICK)
+    renderer_ = SDL_CreateSoftwareRenderer(fb_.surface());
+#else
     renderer_ = SDL_CreateRenderer(window_, nullptr);
+#endif
     if (!renderer_) {
         SDL_Log("SDL_CreateRenderer failed: %s", SDL_GetError());
         return false;
@@ -86,12 +116,19 @@ bool App::init(int argc, char** argv) {
     // Scale the UI for high-DPI screens; phones get bigger touch targets.
     float uiScale = SDL_GetWindowDisplayScale(window_);
     if (mobile_) uiScale = std::max(uiScale, 2.0f) * 1.2f;
+    if (handheld_) uiScale = 2.2f;  // Brick: 1024x768 on a 3.2" screen, read at arm's length
     if (uiScale > 1.01f) {
         ImGui::GetStyle().ScaleAllSizes(uiScale);
         ImGui::GetIO().FontGlobalScale = uiScale;
     }
-    touch_.setVisible(mobile_ || SDL_getenv("PL_DEBUG_TOUCH"));
+    touch_.setVisible((mobile_ && !handheld_) || SDL_getenv("PL_DEBUG_TOUCH"));
     if (mobile_) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;  // menus with a controller
+    if (handheld_) {
+        // Nintendo layout: the right button (A) confirms, the bottom one (B) goes back.
+        ImGui::GetIO().ConfigNavSwapGamepadButtons = true;
+        ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+        ImGui::GetIO().MouseDrawCursor = false;
+    }
     refreshLibrary();
     ImGui_ImplSDL3_InitForSDLRenderer(window_, renderer_);
     ImGui_ImplSDLRenderer3_Init(renderer_);
@@ -106,6 +143,15 @@ bool App::init(int argc, char** argv) {
         showCheats_ = p == "cheats";
         showAbout_ = p == "help";
         if (p.rfind("link", 0) == 0) openLinkPage();
+        if (p == "keyboard" || p == "keyboard-name") {  // handheld on-screen keyboard
+            osk_.open = true;
+            osk_.buf = p == "keyboard" ? linkCode_ : playerName_;
+            osk_.size = p == "keyboard" ? sizeof(linkCode_) : sizeof(playerName_);
+            osk_.label = p == "keyboard" ? "Code from the host" : "Your name";
+            osk_.kind.upperOnly = p == "keyboard";
+            osk_.shift = p == "keyboard" || !playerName_[0];
+            osk_.focusFirst = true;
+        }
         if (p == "link-host") linkStart(true);
         if (p == "link-join" && SDL_getenv("PL_DEBUG_CODE")) {
             SDL_strlcpy(linkCode_, SDL_getenv("PL_DEBUG_CODE"), sizeof(linkCode_));
@@ -133,6 +179,8 @@ void App::shutdown() {
     if (screen_) SDL_DestroyTexture(screen_);
     if (renderer_) SDL_DestroyRenderer(renderer_);
     if (window_) SDL_DestroyWindow(window_);
+    fb_.clear();  // leave a black screen for the launcher to draw on
+    fb_.close();
     SDL_DestroyMutex(pendingLock_);
     SDL_Quit();
 }
@@ -199,7 +247,13 @@ void App::handleEvent(const SDL_Event& e) {
         touch_.setVisible(false);
     }
     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
-        if (!(mobile_ && closeTopPage()) && hasScreen()) showMenu_ = !showMenu_;
+        if (osk_.open) osk_.open = false;
+        else if (!(mobile_ && closeTopPage()) && hasScreen()) showMenu_ = !showMenu_;
+    }
+    // Handhelds: B goes back a page, or from the game menu back to the game.
+    if (handheld_ && !osk_.open && e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+        e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH && !(hasScreen() && !showMenu_ && !anyPageOpen())) {
+        if (!closeTopPage() && hasScreen() && showMenu_) showMenu_ = false;
     }
     switch (e.type) {
     case SDL_EVENT_WILL_ENTER_BACKGROUND:
@@ -330,13 +384,13 @@ void App::stepEmulation() {
     }
     uint64_t now = SDL_GetTicksNS();
     const uint64_t frameNs = static_cast<uint64_t>(kNs / core_.fps());
-    const bool fast = fastForward_ || holdFast_;
+    const bool fast = fastForward_ || holdFast_ || (handheld_ && input_.rightTrigger());
 
     if (now < nextFrameNs_) return;
     // If we fell far behind (window drag, breakpoint), don't try to catch up.
     if (now - nextFrameNs_ > frameNs * 4) nextFrameNs_ = now;
 
-    if ((holdRewind_ || touch_.rewinding()) && core_.rewindEnabled()) {
+    if ((holdRewind_ || touch_.rewinding() || (handheld_ && input_.leftTrigger())) && core_.rewindEnabled()) {
         core_.rewindStep();
         if (audio_) SDL_ClearAudioStream(audio_);
         nextFrameNs_ += frameNs;
@@ -404,7 +458,7 @@ void App::render() {
         const float px = ww > 0 ? float(pw) / ww : 1.0f;  // points -> pixels
         Rect g = gameRect_;
         float s = g.w / float(texW_);
-        if (integerScale_ && !mobile_ && !touch_.visible() && s * px >= 1.0f) {
+        if (integerScale_ && (!mobile_ || handheld_) && !touch_.visible() && s * px >= 1.0f) {
             float si = std::floor(s * px) / px;  // whole device pixels per console pixel
             float cx = g.x + g.w / 2, cy = g.y + g.h / 2;
             g = {cx - texW_ * si / 2, cy - texH_ * si / 2, texW_ * si, texH_ * si};
@@ -430,6 +484,7 @@ void App::render() {
     ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer_);
     debugScreenshot();
     SDL_RenderPresent(renderer_);
+    fb_.present();
 }
 
 void App::drawUi() {
@@ -586,9 +641,17 @@ void App::drawUi() {
     drawSyncWindow();
     drawConflict();
     drawUpdateWindow();
+    drawKeyboard();
 
     if (showAbout_ && beginPage(mobile_ ? "Help" : "Controls & about", &showAbout_)) {
-        if (mobile_) {
+        if (handheld_) {
+            ImGui::TextWrapped("Buttons work like a Game Boy: A, B, Start, Select, L and R.");
+            ImGui::TextWrapped("MENU opens the game menu. In menus, A chooses and B goes back.");
+            ImGui::TextWrapped("Hold R2 to fast-forward. Hold L2 to rewind the last 30 seconds (turn Rewind "
+                               "on in the game menu).");
+            ImGui::TextWrapped("Games: put .gb, .gbc and .gba files in the Roms folder on the SD card. Saves "
+                               "are kept in the PocketLink folder on the SD card.");
+        } else if (mobile_) {
             ImGui::TextWrapped("Touch: the = button opens the game menu, >> turns fast-forward on or off, "
                                "and holding << rewinds the last 30 seconds.");
             ImGui::TextWrapped("Back button: opens the game menu, or goes back a page.");
@@ -618,7 +681,7 @@ void App::drawUi() {
 
     if (!toast_.empty() && SDL_GetTicksNS() < toastUntil_) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
-        if (touch_.visible())  // bottom corners hold Start/Select: show at the top instead
+        if (touch_.visible() || handheld_)  // bottom: Start/Select buttons or button hints
             ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + 10),
                                     ImGuiCond_Always, ImVec2(0.5f, 0));
         else
@@ -724,6 +787,7 @@ void App::refreshLibrary() {
     for (int i = 0; files && i < count; ++i) library_.push_back(paths_.roms + files[i]);
     SDL_free(files);
     std::sort(library_.begin(), library_.end());
+    if (handheld_) scanSdCardGames();
 }
 
 void App::onBackground() {
@@ -928,6 +992,13 @@ void App::drawSyncWindow() {
     if (!beginPage("Save sync", &showSync_)) return;
     // Phones: labels above full-width fields and big buttons; PC: compact form.
     auto field = [this](const char* label, const char* id, char* buf, size_t size, ImGuiInputTextFlags flags = 0) {
+        if (handheld_) {
+            ImGui::TextUnformatted(label);
+            TextKind kind;
+            kind.upperOnly = (flags & ImGuiInputTextFlags_CharsUppercase) != 0;
+            textField(label, id, buf, size, kind);
+            return false;
+        }
         if (mobile_) {
             ImGui::TextUnformatted(label);
             ImGui::SetNextItemWidth(-1);
@@ -940,6 +1011,7 @@ void App::drawSyncWindow() {
     ImGui::TextWrapped("Your battery saves follow you to every device paired with your save account.");
     ImGui::Spacing();
     if (field("This device", "##device", deviceBuf_, sizeof(deviceBuf_))) sync_->setDeviceName(deviceBuf_);
+    if (handheld_ && !osk_.open && deviceBuf_[0] && sync_->deviceName() != deviceBuf_) sync_->setDeviceName(deviceBuf_);
 
     if (!sync_->paired()) {
         if (!mobile_) ImGui::InputText("Server", serverBuf_, sizeof(serverBuf_));  // advanced, PC only
@@ -1040,6 +1112,9 @@ void App::pollUpdates() {
         }
 #if defined(_WIN32)
         running_ = false;  // the new version has been started
+#elif defined(PL_BRICK)
+        restart_ = true;  // launch.sh starts the new version
+        running_ = false;
 #else
         showUpdate_ = false;
         toast("Confirm the update in the installer");

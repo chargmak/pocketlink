@@ -176,11 +176,69 @@ jobs:
           sleep 1
           ./build/update_test http://127.0.0.1:8799
 
+  brick:
+    name: TrimUI Brick
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libasound2-dev qemu-user libc6-arm64-cross ca-certificates
+          python3 -m venv /tmp/zigenv && /tmp/zigenv/bin/pip install --quiet ziglang==0.17.1
+          mkdir -p $HOME/bin
+          printf '#!/bin/sh\nexec /tmp/zigenv/bin/python -m ziglang "$@"\n' > $HOME/bin/zig
+          chmod +x $HOME/bin/zig
+          echo "$HOME/bin" >> $GITHUB_PATH
+          export PATH=$HOME/bin:$PATH
+          zig version
+          # ALSA headers only (the library is loaded from the device at run time)
+          mkdir -p /tmp/alsa-include && cp -r /usr/include/alsa /tmp/alsa-include/
+      - name: Build (arm64, glibc 2.23+)
+        run: |
+          ZIG=zig cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=tools/brick/toolchain.cmake \
+            -DPL_PLATFORM=brick -DPL_ALSA_INCLUDE=/tmp/alsa-include -DCMAKE_BUILD_TYPE=Release \
+            -DPL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+            -DPL_VERSION=0.1.${{ github.run_number }} -DPL_BUILD=${{ github.run_number }}
+          ZIG=zig ninja -C build pocketlink core_smoke link_test
+          file build/pocketlink
+          # Must not need a newer C library than the Brick has.
+          if readelf -V -W build/pocketlink | grep -oE 'GLIBC_2\.[0-9]+' | sort -t. -k2 -n -u | tail -1 | \
+             awk -F. '{ exit !($2 > 23) }'; then echo "::error::needs a newer glibc than the Brick has"; exit 1; fi
+      - name: Run on emulated arm64
+        run: |
+          curl -sSfL -o /tmp/cpu_instrs.gb https://raw.githubusercontent.com/retrio/gb-test-roms/master/cpu_instrs/cpu_instrs.gb
+          Q="qemu-aarch64 -L /usr/aarch64-linux-gnu"
+          $Q build/core_smoke /tmp/cpu_instrs.gb 600
+          $Q build/link_test tests/link_gba.gba 2
+          # The real app, drawing into a file instead of the screen
+          PL_FB=/tmp/fb PL_FB_SIZE=1024x768 PL_DATA_DIR=/tmp/pldata PL_ROMS_DIR=/tmp/roms \
+            timeout 20 $Q build/pocketlink > /tmp/app.log 2>&1 || true
+          cat /tmp/app.log
+          grep -q "Screen /tmp/fb: 1024x768" /tmp/app.log
+      - name: Package
+        run: |
+          mkdir -p dist/Apps/PocketLink
+          cp build/pocketlink tools/brick/launch.sh tools/brick/config.json tools/brick/icon.png dist/Apps/PocketLink/
+          cp external/mgba/LICENSE dist/Apps/PocketLink/LICENSE-mGBA.txt
+          cp external/SDL/LICENSE.txt dist/Apps/PocketLink/LICENSE-SDL.txt
+          cp external/imgui/LICENSE.txt dist/Apps/PocketLink/LICENSE-imgui.txt
+          cp external/mbedtls/LICENSE dist/Apps/PocketLink/LICENSE-mbedtls.txt
+          chmod +x dist/Apps/PocketLink/pocketlink dist/Apps/PocketLink/launch.sh
+          (cd dist && zip -qr ../PocketLink-Brick.zip Apps)
+          mkdir -p out && mv PocketLink-Brick.zip out/ && cp build/pocketlink out/pocketlink-brick
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketLink-brick
+          path: out/
+
   # Publishes this build as the latest version: the apps read
   # <server>/updates/manifest.json and offer the update in one tap.
   publish:
     name: Publish update
-    needs: [windows, android, server, linux-tests]
+    needs: [windows, android, brick, server, linux-tests]
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     env:
@@ -204,6 +262,8 @@ jobs:
           cp artifacts/PocketLink-windows-x64/pocketlink.exe upd/$BUILD/PocketLink-x64.exe
           cp artifacts/PocketLink-windows-ARM64/pocketlink.exe upd/$BUILD/PocketLink-arm64.exe
           cp artifacts/PocketLink-android/*.apk upd/$BUILD/PocketLink.apk
+          cp artifacts/PocketLink-brick/pocketlink-brick upd/$BUILD/pocketlink-brick
+          cp artifacts/PocketLink-brick/PocketLink-Brick.zip upd/$BUILD/PocketLink-Brick.zip  # first install
           python3 - <<'PY'
           import hashlib, json, os
           b, v = int(os.environ["BUILD"]), os.environ["VERSION"]
@@ -214,7 +274,8 @@ jobs:
           m = {"build": b, "version": v, "notes": notes, "files": {
               "windows-x64": entry("PocketLink-x64.exe"),
               "windows-arm64": entry("PocketLink-arm64.exe"),
-              "android": entry("PocketLink.apk")}}
+              "android": entry("PocketLink.apk"),
+              "trimui-brick": entry("pocketlink-brick")}}
           json.dump(m, open("upd/manifest.json", "w"), indent=1)
           print(json.dumps(m, indent=1))
           PY

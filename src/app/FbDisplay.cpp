@@ -1,0 +1,156 @@
+#include "app/FbDisplay.h"
+
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <fcntl.h>
+#include <linux/fb.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace pl {
+
+FbDisplay::~FbDisplay() { close(); }
+
+bool FbDisplay::open(const char* device, std::string* error) {
+    auto fail = [&](const std::string& msg) {
+        if (error) *error = msg;
+        close();
+        return false;
+    };
+    fd_ = ::open(device, O_RDWR | (std::getenv("PL_FB_SIZE") ? O_CREAT : 0), 0644);
+    if (fd_ < 0) return fail(std::string("can't open ") + device);
+    fb_var_screeninfo v{};
+    fb_fix_screeninfo f{};
+    if (ioctl(fd_, FBIOGET_VSCREENINFO, &v) < 0 || ioctl(fd_, FBIOGET_FSCREENINFO, &f) < 0) {
+        // Testing without the device: PL_FB=<file> PL_FB_SIZE=1024x768 draws into a plain file.
+        int w = 0, h = 0;
+        const char* sz = std::getenv("PL_FB_SIZE");
+        if (!sz || std::sscanf(sz, "%dx%d", &w, &h) != 2 || w <= 0 || h <= 0) return fail("can't read the screen mode");
+        v.xres = v.xres_virtual = static_cast<uint32_t>(w);
+        v.yres = v.yres_virtual = static_cast<uint32_t>(h);
+        v.bits_per_pixel = 32;
+        v.red.offset = 16, v.green.offset = 8, v.blue.offset = 0;
+        v.red.length = v.green.length = v.blue.length = 8;
+        f.line_length = static_cast<uint32_t>(w * 4);
+        f.smem_len = static_cast<uint32_t>(w * h * 4);
+        if (ftruncate(fd_, f.smem_len) != 0) return fail("can't size the test screen file");
+    }
+    // Ask for 32-bit colour if it's something else; fine if the driver says no.
+    if (v.bits_per_pixel != 32 && v.bits_per_pixel != 16) {
+        v.bits_per_pixel = 32;
+        ioctl(fd_, FBIOPUT_VSCREENINFO, &v);
+        ioctl(fd_, FBIOGET_VSCREENINFO, &v);
+        ioctl(fd_, FBIOGET_FSCREENINFO, &f);
+    }
+    xres_ = static_cast<int>(v.xres);
+    yres_ = static_cast<int>(v.yres);
+    bpp_ = static_cast<int>(v.bits_per_pixel);
+    stride_ = static_cast<int>(f.line_length);
+    if (bpp_ != 32 && bpp_ != 16) return fail("unsupported screen colour depth " + std::to_string(bpp_));
+    rOff_ = static_cast<int>(v.red.offset);
+    gOff_ = static_cast<int>(v.green.offset);
+    bOff_ = static_cast<int>(v.blue.offset);
+    rLen_ = static_cast<int>(v.red.length);
+    gLen_ = static_cast<int>(v.green.length);
+    bLen_ = static_cast<int>(v.blue.length);
+    pages_ = v.yres_virtual >= v.yres * 2 ? 2 : 1;
+    page_ = static_cast<int>(v.yoffset / (v.yres ? v.yres : 1)) % pages_;
+    mapSize_ = static_cast<size_t>(stride_) * v.yres_virtual;
+    if (f.smem_len && mapSize_ > f.smem_len) mapSize_ = f.smem_len;
+    void* m = mmap(nullptr, mapSize_, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
+    if (m == MAP_FAILED) return fail("can't map the screen memory");
+    map_ = static_cast<uint8_t*>(m);
+    if (static_cast<size_t>(stride_) * yres_ * pages_ > mapSize_) pages_ = 1;
+
+    // The app always draws landscape. PL_FB_ROTATE=0/1 overrides the guess.
+    rotate_ = yres_ > xres_;
+    if (const char* r = std::getenv("PL_FB_ROTATE")) rotate_ = std::atoi(r) != 0;
+    int w = rotate_ ? yres_ : xres_, h = rotate_ ? xres_ : yres_;
+    surface_ = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_XRGB8888);
+    if (!surface_) return fail("out of memory");
+    SDL_Log("Screen %s: %dx%d, %d bpp (r%d g%d b%d), stride %d, %d page(s)%s", device, xres_, yres_, bpp_, rOff_,
+            gOff_, bOff_, stride_, pages_, rotate_ ? ", rotated" : "");
+    return true;
+}
+
+void FbDisplay::close() {
+    if (surface_) SDL_DestroySurface(surface_);
+    surface_ = nullptr;
+    if (map_) munmap(map_, mapSize_);
+    map_ = nullptr;
+    if (fd_ >= 0) ::close(fd_);
+    fd_ = -1;
+}
+
+void FbDisplay::clear() {
+    if (!map_) return;
+    std::memset(map_, 0, mapSize_);
+}
+
+void FbDisplay::present() {
+    if (!map_ || !surface_) return;
+    const int target = pages_ > 1 ? 1 - page_ : page_;
+    uint8_t* dst = map_ + static_cast<size_t>(target) * yres_ * stride_;
+    const uint8_t* src = static_cast<const uint8_t*>(surface_->pixels);
+    const int sp = surface_->pitch;
+    const bool plain32 = bpp_ == 32 && rOff_ == 16 && gOff_ == 8 && bOff_ == 0;
+
+    auto convert = [&](uint32_t px) -> uint32_t {
+        uint32_t r = (px >> 16) & 0xFF, g = (px >> 8) & 0xFF, b = px & 0xFF;
+        return ((r >> (8 - rLen_)) << rOff_) | ((g >> (8 - gLen_)) << gOff_) | ((b >> (8 - bLen_)) << bOff_);
+    };
+
+    if (!rotate_) {
+        for (int y = 0; y < yres_; ++y) {
+            const uint32_t* s = reinterpret_cast<const uint32_t*>(src + y * sp);
+            uint8_t* d = dst + static_cast<size_t>(y) * stride_;
+            if (plain32) {
+                std::memcpy(d, s, static_cast<size_t>(xres_) * 4);
+            } else if (bpp_ == 32) {
+                uint32_t* d32 = reinterpret_cast<uint32_t*>(d);
+                for (int x = 0; x < xres_; ++x) d32[x] = convert(s[x]);
+            } else {
+                uint16_t* d16 = reinterpret_cast<uint16_t*>(d);
+                for (int x = 0; x < xres_; ++x) d16[x] = static_cast<uint16_t>(convert(s[x]));
+            }
+        }
+    } else {
+        // Screen pixel (x, y) shows picture pixel (y, H-1-x): picture turned 90 degrees.
+        const int ph = surface_->h;
+        for (int y = 0; y < yres_; ++y) {
+            uint8_t* d = dst + static_cast<size_t>(y) * stride_;
+            for (int x = 0; x < xres_; ++x) {
+                uint32_t px = reinterpret_cast<const uint32_t*>(src + (ph - 1 - x) * sp)[y];
+                if (bpp_ == 32) reinterpret_cast<uint32_t*>(d)[x] = plain32 ? px : convert(px);
+                else reinterpret_cast<uint16_t*>(d)[x] = static_cast<uint16_t>(convert(px));
+            }
+        }
+    }
+    if (pages_ > 1) {
+        fb_var_screeninfo v{};
+        if (ioctl(fd_, FBIOGET_VSCREENINFO, &v) == 0) {
+            v.yoffset = static_cast<uint32_t>(target * yres_);
+            if (ioctl(fd_, FBIOPAN_DISPLAY, &v) == 0) page_ = target;
+            else pages_ = 1;  // no page flipping here: draw straight to the visible page
+        }
+    }
+}
+
+}  // namespace pl
+
+#else
+namespace pl {
+FbDisplay::~FbDisplay() {}
+bool FbDisplay::open(const char*, std::string* error) {
+    if (error) *error = "no framebuffer on this system";
+    return false;
+}
+void FbDisplay::close() {}
+void FbDisplay::clear() {}
+void FbDisplay::present() {}
+}  // namespace pl
+#endif

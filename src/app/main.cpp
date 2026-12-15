@@ -8,5 +8,5 @@ int main(int argc, char** argv) {
     if (!app.init(argc, argv)) return 1;
     app.run();
     app.shutdown();
-    return 0;
+    return app.exitCode();
 }

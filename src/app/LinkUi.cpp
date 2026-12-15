@@ -256,7 +256,8 @@ void App::drawLinkPage() {
             ImGui::TextDisabled("Your game: %s", title.c_str());
             if (mobile_) ImGui::TextUnformatted("Your name");
             ImGui::SetNextItemWidth(mobile_ ? -1.0f : 220 * ImGui::GetIO().FontGlobalScale);
-            ImGui::InputText(mobile_ ? "##name" : "Your name", playerName_, sizeof(playerName_));
+            if (handheld_) textField("Your name", "##name", playerName_, sizeof(playerName_));
+            else ImGui::InputText(mobile_ ? "##name" : "Your name", playerName_, sizeof(playerName_));
             ImGui::Spacing();
             if (button("Host a game")) {
                 linkStart(true);
@@ -265,8 +266,14 @@ void App::drawLinkPage() {
             ImGui::SeparatorText("Join a friend");
             if (mobile_) ImGui::TextUnformatted("Code from the host");
             ImGui::SetNextItemWidth(mobile_ ? -1.0f : 120 * ImGui::GetIO().FontGlobalScale);
-            ImGui::InputText(mobile_ ? "##code" : "Code", linkCode_, sizeof(linkCode_),
-                             ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_CharsNoBlank);
+            if (handheld_) {
+                TextKind code;
+                code.upperOnly = true;
+                textField("Code from the host", "##code", linkCode_, sizeof(linkCode_), code);
+            } else {
+                ImGui::InputText(mobile_ ? "##code" : "Code", linkCode_, sizeof(linkCode_),
+                                 ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_CharsNoBlank);
+            }
             if (!mobile_) ImGui::SameLine();
             ImGui::BeginDisabled(std::string(linkCode_).size() != 6);
             if (button("Join")) linkStart(false);
@@ -288,7 +295,7 @@ void App::drawLinkPage() {
             ImGui::TextUnformatted(link_.code().c_str());
             ImGui::SetWindowFontScale(1.0f);
             if (!mobile_) ImGui::SameLine();
-            if (button("Copy code")) {
+            if (!handheld_ && button("Copy code")) {
                 SDL_SetClipboardText(link_.code().c_str());
                 toast("Code copied");
             }

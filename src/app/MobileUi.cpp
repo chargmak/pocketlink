@@ -11,6 +11,13 @@
 namespace pl {
 
 
+// Full screen, minus the button hints line on handhelds.
+ImVec2 App::pageSize() const {
+    ImVec2 sz = ImGui::GetMainViewport()->WorkSize;
+    if (handheld_) sz.y -= ImGui::GetTextLineHeight() + ImGui::GetStyle().WindowPadding.y * 2;
+    return sz;
+}
+
 bool App::bigButton(const char* label, float widthFrac) {
     float w = ImGui::GetContentRegionAvail().x * widthFrac;
     if (widthFrac < 1.0f) w -= ImGui::GetStyle().ItemSpacing.x * (1.0f - widthFrac);
@@ -28,15 +35,18 @@ bool App::beginPage(const char* title, bool* open) {
         }
         return true;
     }
+    if (handheld_ && !osk_.open) drawButtonHints("A choose   B back");
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
-    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::SetNextWindowSize(pageSize());
     ImGui::SetNextWindowFocus();
     std::string id = std::string("##page_") + title;
     ImGui::Begin(id.c_str(), nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-    if (ImGui::Button("<  Back", ImVec2(0, ImGui::GetFrameHeight() * 1.4f))) *open = false;
-    ImGui::SameLine();
+    if (!handheld_) {  // handhelds go back with B
+        if (ImGui::Button("<  Back", ImVec2(0, ImGui::GetFrameHeight() * 1.4f))) *open = false;
+        ImGui::SameLine();
+    }
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(title);
     ImGui::Separator();
@@ -66,7 +76,7 @@ void App::closeGame() {
 void App::drawMobileHome() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
-    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::SetNextWindowSize(pageSize());
     ImGui::Begin("##home", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                      ImGuiWindowFlags_NoBringToFrontOnFocus);
@@ -78,7 +88,7 @@ void App::drawMobileHome() {
     ImGui::PopStyleColor();
     ImGui::Spacing();
     if (update_ && bigButton(("Update to " + update_->version).c_str())) showUpdate_ = true;
-    if (bigButton("Add a game")) showOpenDialog();
+    if (!handheld_ && bigButton("Add a game")) showOpenDialog();  // handhelds: games come from the SD card
 
     std::vector<std::string> shown(recent_.begin(), recent_.end());
     for (const auto& l : library_)
@@ -88,7 +98,11 @@ void App::drawMobileHome() {
     ImGui::SeparatorText("Your games");
     const float footer = ImGui::GetFrameHeight() * 1.7f + ImGui::GetStyle().ItemSpacing.y * 2;
     ImGui::BeginChild("##games", ImVec2(0, -footer));
-    if (shown.empty()) ImGui::TextWrapped("Tap \"Add a game\" and pick a .gb, .gbc or .gba file.");
+    if (shown.empty() && handheld_)
+        ImGui::TextWrapped("No games found. Copy your .gb, .gbc and .gba games to the Roms folder on the SD card "
+                           "(for example Roms/GBA), then open PocketLink again.");
+    else if (shown.empty())
+        ImGui::TextWrapped("Tap \"Add a game\" and pick a .gb, .gbc or .gba file.");
     const float row = ImGui::GetFrameHeight() * 1.6f;
     for (const auto& r : shown) {
         ImGui::PushID(r.c_str());
@@ -103,10 +117,19 @@ void App::drawMobileHome() {
     }
     ImGui::EndChild();
 
-    if (bigButton("Save sync", 0.5f)) showSync_ = true;
-    ImGui::SameLine();
-    if (bigButton("Help", 1.0f)) showAbout_ = true;
+    if (handheld_) {
+        if (bigButton("Save sync", 1.0f / 3)) showSync_ = true;
+        ImGui::SameLine();
+        if (bigButton("Help", 0.5f)) showAbout_ = true;
+        ImGui::SameLine();
+        if (bigButton("Exit", 1.0f)) quitToLauncher();
+    } else {
+        if (bigButton("Save sync", 0.5f)) showSync_ = true;
+        ImGui::SameLine();
+        if (bigButton("Help", 1.0f)) showAbout_ = true;
+    }
     ImGui::End();
+    if (!anyPageOpen()) drawButtonHints("A open   D-pad move");
 }
 
 // [-]  label  [+] row with large touch targets.
@@ -128,7 +151,7 @@ static void stepper(const char* id, const char* label, int& value, int lo, int h
 void App::drawMobileMenu() {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
-    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::SetNextWindowSize(pageSize());
     ImGui::SetNextWindowBgAlpha(0.97f);
     ImGui::Begin("##gamemenu", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
@@ -145,8 +168,10 @@ void App::drawMobileMenu() {
 
     ImGui::SeparatorText("Speed");
     if (bigButton(fastForward_ ? "Fast-forward: on" : "Fast-forward: off")) fastForward_ = !fastForward_;
+    if (handheld_) ImGui::TextDisabled("Or hold R2 to fast-forward for a moment.");
     stepper("speed", ("Speed " + std::to_string(fastSpeed_) + "x").c_str(), fastSpeed_, 2, 10, 1);
-    if (bigButton(core_.rewindEnabled() ? "Rewind: on (hold <<)" : "Rewind: off")) {
+    const char* rewindOn = handheld_ ? "Rewind: on (hold L2)" : "Rewind: on (hold <<)";
+    if (bigButton(core_.rewindEnabled() ? rewindOn : "Rewind: off")) {
         core_.setRewindEnabled(!core_.rewindEnabled());
         saveSettings();
     }
@@ -157,13 +182,14 @@ void App::drawMobileMenu() {
     ImGui::SameLine();
     if (bigButton("Cheats", 1.0f)) showCheats_ = true;
     if (bigButton(sync_->paired() ? "Save sync: on" : "Set up save sync")) showSync_ = true;
-    if (bigButton("Import a save file")) showImportSaveDialog();
+    if (!handheld_ && bigButton("Import a save file")) showImportSaveDialog();  // no file picker on handhelds
     if (update_ && bigButton(("Update to " + update_->version).c_str())) showUpdate_ = true;
     if (bigButton("Restart game", 0.5f)) { core_.reset(); showMenu_ = false; }
     ImGui::SameLine();
     if (bigButton("Change game", 1.0f)) closeGame();
     if (bigButton("Help")) showAbout_ = true;
     ImGui::End();
+    if (!anyPageOpen()) drawButtonHints("A choose   B or MENU back to the game");
 }
 
 void App::drawDisplayOptions() {
