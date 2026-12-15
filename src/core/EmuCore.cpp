@@ -11,6 +11,9 @@
 #include <mgba/internal/gb/gb.h>
 
 #include <fcntl.h>
+#include <iterator>
+#include <fstream>
+#include <filesystem>
 
 #include <algorithm>
 #include <cctype>
@@ -19,6 +22,66 @@
 #include <cstdio>
 
 namespace pl {
+
+namespace {
+
+// UTF-8 strings <-> paths (Windows paths aren't UTF-8 natively).
+std::filesystem::path toPath(const std::string& s) {
+    return std::filesystem::path(reinterpret_cast<const char8_t*>(s.c_str()));
+}
+std::string fromPath(const std::filesystem::path& p) {
+    std::u8string u = p.u8string();
+    return std::string(u.begin(), u.end());
+}
+
+// True if the file is missing, empty, or holds nothing but 0x00 / 0xFF
+// (what a game leaves before it has ever saved).
+bool saveIsBlank(const std::string& path) {
+    std::ifstream f(toPath(path), std::ios::binary);
+    if (!f) return true;
+    std::vector<char> d((std::istreambuf_iterator<char>(f)), {});
+    if (d.empty()) return true;
+    const char first = d[0];
+    if (first != 0 && first != static_cast<char>(0xFF)) return false;
+    return std::all_of(d.begin(), d.end(), [&](char c) { return c == first; });
+}
+
+// The newest save for this game in the ROM's folder or other emulators'
+// folders (and their sub-folders, e.g. RetroArch's per-core ones).
+std::string findOtherSave(const std::string& base, const std::string& romFile, const std::string& romDir,
+                          const std::vector<std::string>& otherDirs, const std::string& ours) {
+    namespace fs = std::filesystem;
+    std::vector<std::string> names = {base + ".sav", base + ".srm", romFile + ".sav", romFile + ".srm"};
+    std::vector<fs::path> dirs;
+    if (!romDir.empty()) dirs.push_back(toPath(romDir));
+    std::error_code ec;
+    for (const auto& d : otherDirs) {
+        fs::path p = toPath(d);
+        if (!fs::is_directory(p, ec)) continue;
+        dirs.push_back(p);
+        for (fs::directory_iterator it(p, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->is_directory(ec)) dirs.push_back(it->path());
+        }
+    }
+    std::string best;
+    fs::file_time_type bestTime{};
+    for (const auto& d : dirs) {
+        for (const auto& n : names) {
+            fs::path f = d / toPath(n);
+            if (!fs::is_regular_file(f, ec) || f == toPath(ours)) continue;
+            auto size = fs::file_size(f, ec);
+            if (ec || size < 256 || size > 256 * 1024 || saveIsBlank(fromPath(f))) continue;
+            auto t = fs::last_write_time(f, ec);
+            if (best.empty() || t > bestTime) {
+                best = fromPath(f);
+                bestTime = t;
+            }
+        }
+    }
+    return best;
+}
+
+}  // namespace
 
 namespace {
 constexpr size_t kAudioBufferSamples = 2048;
@@ -107,24 +170,17 @@ bool EmuCore::load(const std::string& romPath, const CorePaths& paths, std::stri
         std::string dir = paths.saveDir;
         if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += '/';
         savePath_ = dir + base + ".sav";
-        // Saves that older versions left next to the ROM move to the saves folder.
-        std::string old = romDir + base + ".sav";
-        if (!dir.empty() && old != savePath_) {
-            VFile* have = VFileOpen(savePath_.c_str(), O_RDONLY);
-            bool missing = !have || have->size(have) == 0;
-            if (have) have->close(have);
-            VFile* src = missing ? VFileOpen(old.c_str(), O_RDONLY) : nullptr;
-            if (src) {
-                ssize_t n = src->size(src);
-                std::vector<uint8_t> buf(n > 0 ? static_cast<size_t>(n) : 0);
-                if (n > 0 && src->read(src, buf.data(), buf.size()) == n) {
-                    VFile* dst = VFileOpen(savePath_.c_str(), O_CREAT | O_TRUNC | O_WRONLY);
-                    if (dst) {
-                        dst->write(dst, buf.data(), buf.size());
-                        dst->close(dst);
-                    }
-                }
-                src->close(src);
+        // No save of ours yet (or only a blank one)? Bring in one from another
+        // emulator, or one that older versions left next to the ROM.
+        importedSaveFrom_.clear();
+        if (!dir.empty() && saveIsBlank(savePath_)) {
+            std::string romFile = slash == std::string::npos ? romPath : romPath.substr(slash + 1);
+            std::string found = findOtherSave(base, romFile, romDir, paths.otherSaveDirs, savePath_);
+            if (!found.empty()) {
+                std::error_code ec;
+                std::filesystem::copy_file(toPath(found), toPath(savePath_),
+                                           std::filesystem::copy_options::overwrite_existing, ec);
+                importedSaveFrom_ = ec ? std::string() : found;
             }
         }
         VFile* sav = VFileOpen(savePath_.c_str(), O_CREAT | O_RDWR);
@@ -417,4 +473,8 @@ void EmuCore::saveCheats() {
     }
 }
 
+}  // namespace pl
+
+namespace pl {
+uint32_t EmuCore::frameCount() const { return core_ ? core_->frameCounter(core_) : 0; }
 }  // namespace pl

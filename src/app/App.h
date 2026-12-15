@@ -102,6 +102,9 @@ private:
     void closeGame();
     bool closeTopPage();
     void stepEmulation();
+    void perf(uint64_t emuNs, uint64_t drawNs);
+    uint64_t perfEmu_ = 0, perfDraw_ = 0, perfMaxDraw_ = 0, perfLoops_ = 0, perfSince_ = 0;
+    uint32_t perfFrame_ = 0;
     void pushAudio();
     void render();
     void drawUi();

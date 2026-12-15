@@ -213,10 +213,14 @@ void App::run() {
         if (!importPath.empty()) importSave(importPath);
 
         pollLink();
+        const uint64_t t0 = SDL_GetTicksNS();
         stepEmulation();
+        const uint64_t t1 = SDL_GetTicksNS();
         pollSync();
         pollUpdates();
         render();
+        const uint64_t t2 = SDL_GetTicksNS();
+        perf(t1 - t0, t2 - t1);
 
         // Sleep until the next emulated frame is due.
         uint64_t now = SDL_GetTicksNS();
@@ -228,6 +232,26 @@ void App::run() {
             SDL_Delay(16);
         }
     }
+}
+
+// Handhelds: write how long emulation and drawing take to the log every 10 s,
+// so a slow device can be diagnosed from log.txt.
+void App::perf(uint64_t emuNs, uint64_t drawNs) {
+    if (!handheld_ && !SDL_getenv("PL_DEBUG_PERF")) return;
+    perfEmu_ += emuNs;
+    perfDraw_ += drawNs;
+    perfMaxDraw_ = std::max(perfMaxDraw_, drawNs);
+    ++perfLoops_;
+    const uint64_t now = SDL_GetTicksNS();
+    if (!perfSince_) perfSince_ = now;
+    if (now - perfSince_ < 10 * kNs) return;
+    const uint32_t frame = linkPlaying() ? link_.engine().frame(link_.localPlayer()) : core_.frameCount();
+    SDL_Log("perf: %llu loops, emulation %.1f ms, drawing %.1f ms (max %.1f), %.1f game fps",
+            (unsigned long long) perfLoops_, perfEmu_ / 1e6 / perfLoops_, perfDraw_ / 1e6 / perfLoops_,
+            perfMaxDraw_ / 1e6, (frame - perfFrame_) * 1e9 / double(now - perfSince_));
+    perfFrame_ = frame;
+    perfEmu_ = perfDraw_ = perfMaxDraw_ = perfLoops_ = 0;
+    perfSince_ = now;
 }
 
 void App::handleEvent(const SDL_Event& e) {
@@ -368,6 +392,10 @@ void App::openRom(const std::string& requested) {
     syncOnLoad();
     SDL_SetWindowTitle(window_, ("PocketLink - " + title).c_str());
     toast(std::string(systemName(core_.system())) + ": " + title);
+    if (!core_.importedSaveFrom().empty()) {
+        toast("Using your save from " + displayName(core_.importedSaveFrom()));
+        SDL_Log("save copied in from %s", core_.importedSaveFrom().c_str());
+    }
     refreshLibrary();
     resizeWindowToScale();
 }
@@ -418,6 +446,23 @@ void App::pushAudio() {
 
 void App::render() {
     const bool linked = linkPlaying();
+#if defined(PL_BRICK)
+    // Just playing, nothing drawn over the game: put the picture straight on
+    // the screen. Much cheaper than the full renderer on the Brick's CPU,
+    // which keeps every frame on time (and the controls feeling immediate).
+    {
+        const bool linkNote = linked && (link_.desynced() || (linkWaitSinceNs_ && SDL_GetTicksNS() - linkWaitSinceNs_ > kNs / 2));
+        const bool toastUp = !toast_.empty() && SDL_GetTicksNS() < toastUntil_;
+        if (hasScreen() && !showMenu_ && !anyPageOpen() && !osk_.open && !conflict_ && filter_ == 0 && !toastUp &&
+            !linkNote) {
+            const int lp = link_.localPlayer();
+            const int w = static_cast<int>(linked ? link_.engine().width(lp) : core_.width());
+            const int h = static_cast<int>(linked ? link_.engine().height(lp) : core_.height());
+            const uint32_t* px = linked ? link_.engine().pixels(lp) : core_.pixels();
+            if (fb_.blitGame(px, w, h)) return;
+        }
+    }
+#endif
     if (hasScreen()) {
         const int lp = link_.localPlayer();
         const unsigned w = linked ? link_.engine().width(lp) : core_.width();
@@ -837,6 +882,19 @@ CorePaths App::corePaths() const {
     cp.biosGba = bios("gba_bios.bin");
     cp.biosGb = bios("gb_bios.bin");
     cp.biosGbc = bios("gbc_bios.bin");
+    // Handhelds: pick up saves from the device's other emulators.
+    if (const char* dirs = SDL_getenv("PL_OTHER_SAVES")) {
+        std::string all = dirs;
+        for (size_t a = 0; a <= all.size();) {
+            size_t b = all.find(':', a);
+            if (b == std::string::npos) b = all.size();
+            if (b > a) cp.otherSaveDirs.push_back(all.substr(a, b - a));
+            a = b + 1;
+        }
+    } else if (handheld_) {
+        cp.otherSaveDirs = {"/mnt/SDCARD/RetroArch/.retroarch/saves",  // stock TrimUI OS
+                            "/mnt/SDCARD/Saves"};                      // NextUI / MinUI (Saves/GBA ...)
+    }
     return cp;
 }
 

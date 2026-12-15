@@ -26,6 +26,10 @@ struct CorePaths {
     std::string biosGba;   // optional real GBA BIOS; empty = built-in HLE BIOS
     std::string biosGb;
     std::string biosGbc;
+    // Other emulators' save folders (e.g. RetroArch on the TrimUI Brick). If
+    // this app has no save for a game yet, the newest one found there (or next
+    // to the ROM) is copied in once.
+    std::vector<std::string> otherSaveDirs;
 };
 
 class EmuCore {
@@ -46,6 +50,7 @@ public:
     // Hardware being emulated, e.g. "Super Game Boy" (for Help > About).
     std::string modelName() const;
     void runFrame();
+    uint32_t frameCount() const;
     void setKeys(uint32_t keys);
 
     // Video: XBGR8888 pixels (R in the low byte), width()*height().
@@ -67,6 +72,8 @@ public:
     std::vector<uint8_t> saveData();
     // Where mGBA keeps this game's battery save on disk.
     const std::string& savePath() const { return savePath_; }
+    // Set by load() when it copied in another emulator's save (empty otherwise).
+    const std::string& importedSaveFrom() const { return importedSaveFrom_; }
     uint32_t romCrc32() const { return crc32_; }
 
     System system() const { return system_; }
@@ -98,7 +105,7 @@ private:
     unsigned width_ = 0, height_ = 0;
     int audioRate_ = 48000;
     System system_ = System::None;
-    std::string title_, romPath_, savePath_;
+    std::string title_, romPath_, savePath_, importedSaveFrom_;
     uint32_t crc32_ = 0;
     bool sgbBorder_ = true;
     bool rewindOn_ = true;

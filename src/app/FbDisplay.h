@@ -21,6 +21,11 @@ public:
     int width() const { return surface_ ? surface_->w : 0; }
     int height() const { return surface_ ? surface_->h : 0; }
     void present();
+    // Fast path while just playing: scale the console's picture (mGBA's
+    // 0x00BBGGRR pixels) by a whole number straight onto the screen, skipping
+    // the renderer. Returns false if it can't (rotated panel), so the caller
+    // draws the normal way.
+    bool blitGame(const uint32_t* pixels, int w, int h);
     void clear();  // blank the screen (on exit, so the launcher redraws cleanly)
 
 private:
@@ -33,6 +38,11 @@ private:
     int rOff_ = 16, gOff_ = 8, bOff_ = 0;
     int rLen_ = 8, gLen_ = 8, bLen_ = 8;
     SDL_Surface* surface_ = nullptr;
+    int lastW_ = 0, lastH_ = 0, clearPages_ = 0;
+    uint32_t* row_ = nullptr;
+    size_t rowCap_ = 0;
+    int target() const { return pages_ > 1 ? 1 - page_ : page_; }
+    void flip(int target);
 };
 
 }  // namespace pl

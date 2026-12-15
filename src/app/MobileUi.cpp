@@ -158,7 +158,13 @@ void App::drawMobileMenu() {
                      ImGuiWindowFlags_NoBringToFrontOnFocus);
     ImGui::TextDisabled("%s", core_.title().c_str());
     ImGui::Spacing();
-    if (bigButton("Resume")) showMenu_ = false;
+    if (handheld_) {  // no home screen gesture on a handheld: leaving is one press away
+        if (bigButton("Resume", 0.5f)) showMenu_ = false;
+        ImGui::SameLine();
+        if (bigButton("Exit PocketLink", 1.0f)) quitToLauncher();
+    } else if (bigButton("Resume")) {
+        showMenu_ = false;
+    }
 
     ImGui::SeparatorText("Save states");
     if (bigButton("Save state", 0.5f)) { saveState(); showMenu_ = false; }

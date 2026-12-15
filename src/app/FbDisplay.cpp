@@ -7,6 +7,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -77,7 +78,78 @@ bool FbDisplay::open(const char* device, std::string* error) {
     return true;
 }
 
+void FbDisplay::flip(int target) {
+    if (pages_ <= 1) return;
+    fb_var_screeninfo v{};
+    if (ioctl(fd_, FBIOGET_VSCREENINFO, &v) == 0) {
+        v.yoffset = static_cast<uint32_t>(target * yres_);
+        if (ioctl(fd_, FBIOPAN_DISPLAY, &v) == 0) page_ = target;
+        else pages_ = 1;  // no page flipping here: draw straight to the visible page
+    }
+}
+
+bool FbDisplay::blitGame(const uint32_t* pixels, int w, int h) {
+    if (!map_ || rotate_ || w <= 0 || h <= 0) return false;
+    const int scale = std::min(xres_ / w, yres_ / h);
+    if (scale < 1) return false;
+    const int ox = (xres_ - w * scale) / 2, oy = (yres_ - h * scale) / 2;
+    const int t = target();
+    uint8_t* page = map_ + static_cast<size_t>(t) * yres_ * stride_;
+    if (w != lastW_ || h != lastH_) {
+        lastW_ = w;
+        lastH_ = h;
+        clearPages_ = pages_;
+    }
+    if (clearPages_ > 0) {  // black borders, once per page
+        std::memset(page, 0, static_cast<size_t>(stride_) * yres_);
+        --clearPages_;
+    }
+    const size_t rowPx = static_cast<size_t>(w) * scale;
+    if (rowCap_ < rowPx) {
+        delete[] row_;
+        row_ = new uint32_t[rowPx];
+        rowCap_ = rowPx;
+    }
+    const bool plain32 = bpp_ == 32 && rOff_ == 16 && gOff_ == 8 && bOff_ == 0;
+    const int bytesPx = bpp_ / 8;
+    for (int y = 0; y < h; ++y) {
+        const uint32_t* s = pixels + static_cast<size_t>(y) * w;
+        // One scaled row, in the screen's format...
+        if (bpp_ == 32) {
+            uint32_t* r = row_;
+            for (int x = 0; x < w; ++x) {
+                uint32_t p = s[x];
+                uint32_t rgb = ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
+                if (!plain32) {
+                    uint32_t R = (p & 0xFF), G = (p >> 8) & 0xFF, B = (p >> 16) & 0xFF;
+                    rgb = ((R >> (8 - rLen_)) << rOff_) | ((G >> (8 - gLen_)) << gOff_) | ((B >> (8 - bLen_)) << bOff_);
+                }
+                for (int k = 0; k < scale; ++k) *r++ = rgb;
+            }
+        } else {
+            uint16_t* r = reinterpret_cast<uint16_t*>(row_);
+            for (int x = 0; x < w; ++x) {
+                uint32_t p = s[x];
+                uint32_t R = (p & 0xFF), G = (p >> 8) & 0xFF, B = (p >> 16) & 0xFF;
+                uint16_t c = static_cast<uint16_t>(((R >> (8 - rLen_)) << rOff_) | ((G >> (8 - gLen_)) << gOff_) |
+                                                   ((B >> (8 - bLen_)) << bOff_));
+                for (int k = 0; k < scale; ++k) *r++ = c;
+            }
+        }
+        // ...copied to `scale` screen rows.
+        for (int k = 0; k < scale; ++k) {
+            uint8_t* d = page + static_cast<size_t>(oy + y * scale + k) * stride_ + static_cast<size_t>(ox) * bytesPx;
+            std::memcpy(d, row_, rowPx * bytesPx);
+        }
+    }
+    flip(t);
+    return true;
+}
+
 void FbDisplay::close() {
+    delete[] row_;
+    row_ = nullptr;
+    rowCap_ = 0;
     if (surface_) SDL_DestroySurface(surface_);
     surface_ = nullptr;
     if (map_) munmap(map_, mapSize_);
@@ -93,9 +165,10 @@ void FbDisplay::clear() {
 
 void FbDisplay::present() {
     if (!map_ || !surface_) return;
-    const int target = pages_ > 1 ? 1 - page_ : page_;
+    const int target = this->target();
     uint8_t* dst = map_ + static_cast<size_t>(target) * yres_ * stride_;
     const uint8_t* src = static_cast<const uint8_t*>(surface_->pixels);
+    lastW_ = 0;  // the fast path must redraw its borders next time
     const int sp = surface_->pitch;
     const bool plain32 = bpp_ == 32 && rOff_ == 16 && gOff_ == 8 && bOff_ == 0;
 
@@ -130,14 +203,7 @@ void FbDisplay::present() {
             }
         }
     }
-    if (pages_ > 1) {
-        fb_var_screeninfo v{};
-        if (ioctl(fd_, FBIOGET_VSCREENINFO, &v) == 0) {
-            v.yoffset = static_cast<uint32_t>(target * yres_);
-            if (ioctl(fd_, FBIOPAN_DISPLAY, &v) == 0) page_ = target;
-            else pages_ = 1;  // no page flipping here: draw straight to the visible page
-        }
-    }
+    flip(target);
 }
 
 }  // namespace pl
@@ -152,5 +218,6 @@ bool FbDisplay::open(const char*, std::string* error) {
 void FbDisplay::close() {}
 void FbDisplay::clear() {}
 void FbDisplay::present() {}
+bool FbDisplay::blitGame(const uint32_t*, int, int) { return false; }
 }  // namespace pl
 #endif
