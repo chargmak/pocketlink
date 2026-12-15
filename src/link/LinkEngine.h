@@ -1,0 +1,73 @@
+// Link cable for online play.
+//
+// Every device emulates *every* player's console and only exchanges button
+// presses. The consoles are wired together with mGBA's lockstep link cable
+// and stepped one after another on a single thread, so given the same inputs
+// every device computes exactly the same result. That keeps trades and
+// battles in sync over any connection, for 2 Game Boys or up to 4 GBAs.
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+struct mCore;
+
+namespace pl {
+
+struct LinkPlayerSetup {
+    std::vector<uint8_t> rom;
+    std::vector<uint8_t> save;  // battery save at session start (may be empty)
+};
+
+class LinkEngine {
+public:
+    LinkEngine();
+    ~LinkEngine();
+    LinkEngine(const LinkEngine&) = delete;
+    LinkEngine& operator=(const LinkEngine&) = delete;
+
+    // All players must be the same family (all GB/GBC, or all GBA). GB: 2 players, GBA: 2-4.
+    // rtcEpochMs: shared clock start so games with a clock (Pokemon Gold/Silver/Crystal) agree.
+    // inputDelay: frames of button delay; frames before it use "no buttons" for everyone.
+    bool start(const std::vector<LinkPlayerSetup>& players, int64_t rtcEpochMs, int inputDelay,
+               std::string* error);
+    void stop();
+    bool running() const { return !players_.empty(); }
+
+    int playerCount() const { return static_cast<int>(players_.size()); }
+    // Buttons for `player` during `frame`. Frames must be added in order without gaps.
+    void addInput(int player, uint32_t frame, uint16_t keys);
+    uint32_t inputsKnown(int player) const;  // first frame without input
+
+    // Runs every console as far as the known inputs allow (the app paces the
+    // game by adding the local player's buttons once per frame). Consoles can't
+    // be held back at an arbitrary frame: a GBA child only moves when its
+    // parent does. Returns true if anything ran.
+    bool advance();
+
+    uint32_t frame(int player) const;  // frames completed
+    mCore* core(int player);
+    const uint32_t* pixels(int player) const;
+    unsigned width(int player) const;
+    unsigned height(int player) const;
+
+    // Battery save of a player's console right now.
+    std::vector<uint8_t> saveData(int player);
+    // Cheap fingerprint of a console's RAM, to detect devices drifting apart.
+    uint32_t ramHash(int player);
+    // RAM fingerprints are recorded automatically every kHashInterval frames;
+    // devices compare them to notice if they ever drift apart.
+    static constexpr uint32_t kHashInterval = 60;
+    bool hashAt(int player, uint32_t frame, uint32_t* out) const;
+
+    struct Player;
+    struct Impl;
+
+private:
+    std::vector<std::unique_ptr<Player>> players_;
+    std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace pl

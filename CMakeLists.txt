@@ -34,7 +34,7 @@ target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 target_link_libraries(imgui PUBLIC SDL3::SDL3-static)
 
 # ---- Emulator core wrapper (shared by desktop and Android) ----
-add_library(pl_core STATIC src/core/EmuCore.cpp)
+add_library(pl_core STATIC src/core/EmuCore.cpp src/link/LinkEngine.cpp)
 target_include_directories(pl_core PUBLIC src)
 target_link_libraries(pl_core PUBLIC mgba)
 if(WIN32)
@@ -47,6 +47,8 @@ set(PL_SERVER_URL "https://pocketlink.stamatasdim.workers.dev" CACHE STRING "Def
 set(PL_VERSION "0.0.0-dev" CACHE STRING "App version shown to users (CI: 0.1.<run number>)")
 set(PL_BUILD "0" CACHE STRING "Build number used to compare updates (CI: run number)")
 add_library(pl_sync STATIC src/net/Http.cpp src/sync/Sha256.cpp src/sync/SaveSync.cpp src/update/Updater.cpp)
+
+
 target_include_directories(pl_sync PUBLIC src external)
 target_compile_definitions(pl_sync PUBLIC PL_SERVER_URL="${PL_SERVER_URL}" PL_VERSION="${PL_VERSION}" PL_BUILD=${PL_BUILD})
 if(WIN32)
@@ -91,6 +93,8 @@ if(PL_BUILD_TESTS)
   target_link_libraries(save_apply PRIVATE pl_core)
   add_executable(sync_test tests/sync_test.cpp)
   target_link_libraries(sync_test PRIVATE pl_sync)
+  add_executable(link_test tests/link_test.cpp)
+  target_link_libraries(link_test PRIVATE pl_core)
   add_executable(update_test tests/update_test.cpp)
   target_link_libraries(update_test PRIVATE pl_sync)
 endif()

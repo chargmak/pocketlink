@@ -1,0 +1,357 @@
+#include "link/LinkEngine.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+
+#include <mgba/core/blip_buf.h>
+#include <mgba/core/config.h>
+#include <mgba/core/core.h>
+#include <mgba/core/lockstep.h>
+#include <mgba-util/vfs.h>
+#include <mgba/internal/gb/gb.h>
+#include <mgba/internal/gb/sio/lockstep.h>
+#include <mgba/internal/gba/gba.h>
+#include <mgba/internal/gba/sio/lockstep.h>
+
+namespace pl {
+
+struct LinkEngine::Player {
+    int id = 0;
+    mCore* core = nullptr;
+    std::vector<uint32_t> video;
+    unsigned w = 0, h = 0;
+    std::vector<uint8_t> rom;  // must outlive the core (loaded from memory)
+    std::deque<uint16_t> inputs;
+    uint32_t inputBase = 0;    // frame number of inputs.front()
+    uint32_t frame = 0;        // frames completed
+    bool needKeys = true;      // at a frame boundary, keys not yet set
+    std::deque<std::pair<uint32_t, uint32_t>> hashes;  // (frame, RAM hash), recent first-in
+    // Lockstep bookkeeping (mirrors mGBA's Qt multiplayer controller).
+    bool awake = true;
+    unsigned waitMask = 0;
+    int32_t cyclesPosted = 0;
+    GBSIOLockstepNode gbNode{};
+    GBASIOLockstepNode gbaNode{};
+};
+
+struct LinkEngine::Impl {
+    mPlatform platform = mPLATFORM_NONE;
+    GBSIOLockstep gb{};
+    GBASIOLockstep gba{};
+    mLockstep* lockstep() { return platform == mPLATFORM_GB ? &gb.d : &gba.d; }
+    std::vector<std::unique_ptr<Player>>* players = nullptr;
+    // Lockstep ids are the link-cable positions, not our player numbers: on a
+    // Game Boy, whichever console starts a transfer first becomes id 0.
+    Player& p(int id) {
+        for (auto& pl : *players) {
+            int nodeId = platform == mPLATFORM_GB ? pl->gbNode.id : pl->gbaNode.id;
+            if (nodeId == id) return *pl;
+        }
+        return *(*players)[id];
+    }
+    int count() const { return static_cast<int>(players->size()); }
+};
+
+namespace {
+
+LinkEngine::Impl* implOf(mLockstep* l) { return static_cast<LinkEngine::Impl*>(l->context); }
+
+void wake(LinkEngine::Player& p) { p.awake = true; }
+void sleep(LinkEngine::Player& p) { p.awake = false; }
+
+// The callbacks below follow mGBA's own multiplayer controller, with "pause
+// this core's thread" replaced by "don't step this core" in our scheduler.
+bool lsSignal(mLockstep* l, unsigned mask) {
+    auto& m = implOf(l)->p(0);
+    m.waitMask &= ~mask;
+    if (!m.waitMask && !m.awake) {
+        wake(m);
+        return true;
+    }
+    return false;
+}
+
+bool lsWait(mLockstep* l, unsigned mask) {
+    auto& m = implOf(l)->p(0);
+    m.waitMask |= mask;
+    if (m.awake) sleep(m);
+    return true;
+}
+
+void lsAddCycles(mLockstep* l, int id, int32_t cycles) {
+    auto* impl = implOf(l);
+    if (cycles < 0) std::abort();
+    if (impl->platform == mPLATFORM_GBA) {
+        if (id == 0) {
+            for (int i = 1; i < impl->count(); ++i) {
+                auto& s = impl->p(i);
+                if (s.gbaNode.d.p->mode > SIO_MULTI) continue;
+                s.cyclesPosted += cycles;
+                if (!s.awake) s.gbaNode.nextEvent += s.cyclesPosted;
+                wake(s);
+            }
+        } else {
+            impl->p(id).cyclesPosted += cycles;
+        }
+    } else {
+        if (id == 0) {
+            auto& s = impl->p(1);
+            s.cyclesPosted += cycles;
+            if (!s.awake) s.gbNode.nextEvent += s.cyclesPosted;
+            wake(s);
+        } else {
+            impl->p(id).cyclesPosted += cycles;
+        }
+    }
+}
+
+int32_t lsUseCycles(mLockstep* l, int id, int32_t cycles) {
+    auto& p = implOf(l)->p(id);
+    p.cyclesPosted -= cycles;
+    if (p.cyclesPosted <= 0) sleep(p);
+    return p.cyclesPosted;
+}
+
+int32_t lsUnusedCycles(mLockstep* l, int id) { return implOf(l)->p(id).cyclesPosted; }
+
+void lsUnload(mLockstep* l, int id) {
+    auto* impl = implOf(l);
+    if (id) {
+        impl->p(id).cyclesPosted = 0;
+        auto& m = impl->p(0);
+        m.waitMask &= ~(1u << id);
+        if (!m.waitMask && !m.awake) wake(m);
+        return;
+    }
+    for (int i = 1; i < impl->count(); ++i) {
+        auto& s = impl->p(i);
+        if (impl->platform == mPLATFORM_GBA) s.cyclesPosted += impl->gba.players[0]->eventDiff;
+        else s.cyclesPosted += impl->gb.players[0]->eventDiff;
+        if (!s.awake) {
+            if (impl->platform == mPLATFORM_GBA) s.gbaNode.nextEvent += s.cyclesPosted;
+            else s.gbNode.nextEvent += s.cyclesPosted;
+            wake(s);
+        }
+    }
+}
+
+}  // namespace
+
+LinkEngine::LinkEngine() : impl_(std::make_unique<Impl>()) {}
+LinkEngine::~LinkEngine() { stop(); }
+
+bool LinkEngine::start(const std::vector<LinkPlayerSetup>& setups, int64_t rtcEpochMs, int inputDelay,
+                       std::string* error) {
+    stop();
+    auto fail = [&](const std::string& msg) {
+        stop();
+        if (error) *error = msg;
+        return false;
+    };
+    if (setups.size() < 2) return fail("a link needs at least 2 players");
+
+    impl_->players = &players_;
+    for (size_t i = 0; i < setups.size(); ++i) {
+        auto p = std::make_unique<Player>();
+        p->id = static_cast<int>(i);
+        p->rom = setups[i].rom;
+        VFile* romVf = VFileFromConstMemory(p->rom.data(), p->rom.size());
+        mCore* core = romVf ? mCoreFindVF(romVf) : nullptr;
+        if (!core) {
+            if (romVf) romVf->close(romVf);
+            return fail("player " + std::to_string(i + 1) + "'s game isn't a Game Boy or GBA game");
+        }
+        if (!core->init(core)) {
+            romVf->close(romVf);
+            return fail("couldn't start the emulator");
+        }
+        // Same settings on every device: no BIOS, no config files.
+        mCoreInitConfig(core, nullptr);
+        mCoreConfigSetDefaultIntValue(&core->config, "useBios", 0);
+        mCoreConfigSetDefaultIntValue(&core->config, "volume", 0x100);
+        mCoreConfigSetDefaultIntValue(&core->config, "audioBuffers", 2048);
+        mCoreLoadForeignConfig(core, &core->config);
+
+        core->desiredVideoDimensions(core, &p->w, &p->h);
+        p->video.assign(256 * 224, 0);
+        core->setVideoBuffer(core, reinterpret_cast<color_t*>(p->video.data()), p->w);
+        if (!core->loadROM(core, romVf)) {
+            core->deinit(core);
+            return fail("couldn't load player " + std::to_string(i + 1) + "'s game");
+        }
+        // The save lives in memory; the app writes the local player's back to disk.
+        VFile* saveVf = VFileMemChunk(setups[i].save.data(), setups[i].save.size());
+        core->loadSave(core, saveVf);
+        core->rtc.override = RTC_FAKE_EPOCH;
+        core->rtc.value = rtcEpochMs;
+        core->reset(core);
+
+        mPlatform plat = core->platform(core);
+        if (i == 0) impl_->platform = plat;
+        p->core = core;
+        players_.push_back(std::move(p));
+        if (plat != impl_->platform) return fail("all players need Game Boy games, or all GBA games");
+    }
+
+    const int n = playerCount();
+    if (impl_->platform == mPLATFORM_GB && n > 2) return fail("Game Boy games link 2 players");
+    if (n > 4) return fail("at most 4 players");
+
+    mLockstep* l = impl_->lockstep();
+    if (impl_->platform == mPLATFORM_GB) GBSIOLockstepInit(&impl_->gb);
+    else GBASIOLockstepInit(&impl_->gba);
+    mLockstepInit(l);
+    l->context = impl_.get();
+    l->signal = lsSignal;
+    l->wait = lsWait;
+    l->addCycles = lsAddCycles;
+    l->useCycles = lsUseCycles;
+    l->unusedCycles = lsUnusedCycles;
+    l->unload = lsUnload;
+
+    for (auto& p : players_) {
+        if (impl_->platform == mPLATFORM_GB) {
+            GBSIOLockstepNodeCreate(&p->gbNode);
+            GBSIOLockstepAttachNode(&impl_->gb, &p->gbNode);
+            GBSIOSetDriver(&static_cast<GB*>(p->core->board)->sio, &p->gbNode.d);
+        } else {
+            GBASIOLockstepNodeCreate(&p->gbaNode);
+            GBASIOLockstepAttachNode(&impl_->gba, &p->gbaNode);
+            GBA* gba = static_cast<GBA*>(p->core->board);
+            GBASIOSetDriver(&gba->sio, &p->gbaNode.d, SIO_MULTI);
+            GBASIOSetDriver(&gba->sio, &p->gbaNode.d, SIO_NORMAL_32);
+        }
+        // Everyone presses nothing until the delayed inputs start arriving.
+        p->inputs.assign(static_cast<size_t>(inputDelay), 0);
+    }
+    return true;
+}
+
+void LinkEngine::stop() {
+    if (players_.empty()) return;
+    for (auto& p : players_) {
+        if (!p->core) continue;
+        if (impl_->platform == mPLATFORM_GB) {
+            GBSIOSetDriver(&static_cast<GB*>(p->core->board)->sio, nullptr);
+        } else if (impl_->platform == mPLATFORM_GBA) {
+            GBA* gba = static_cast<GBA*>(p->core->board);
+            GBASIOSetDriver(&gba->sio, nullptr, SIO_MULTI);
+            GBASIOSetDriver(&gba->sio, nullptr, SIO_NORMAL_32);
+        }
+    }
+    for (auto& p : players_) {
+        if (!p->core) continue;
+        p->core->unloadROM(p->core);
+        mCoreConfigDeinit(&p->core->config);
+        p->core->deinit(p->core);
+        p->core = nullptr;
+    }
+    if (impl_->platform != mPLATFORM_NONE) mLockstepDeinit(impl_->lockstep());
+    players_.clear();
+    impl_->platform = mPLATFORM_NONE;
+}
+
+void LinkEngine::addInput(int player, uint32_t frame, uint16_t keys) {
+    Player& p = *players_[player];
+    if (frame != p.inputBase + p.inputs.size()) return;  // duplicate or out of order
+    p.inputs.push_back(keys);
+}
+
+uint32_t LinkEngine::inputsKnown(int player) const {
+    const Player& p = *players_[player];
+    return p.inputBase + static_cast<uint32_t>(p.inputs.size());
+}
+
+bool LinkEngine::advance() {
+    bool any = false;
+    for (int guard = 0; guard < 1000000; ++guard) {
+        bool progressed = false;
+        for (auto& pp : players_) {
+            Player& p = *pp;
+            if (!p.awake) continue;
+            if (p.needKeys) {
+                if (p.frame >= inputsKnown(p.id)) continue;
+                // Drop inputs we no longer need.
+                while (p.inputBase < p.frame && !p.inputs.empty()) {
+                    p.inputs.pop_front();
+                    ++p.inputBase;
+                }
+                p.core->setKeys(p.core, p.inputs.front());
+                p.needKeys = false;
+            }
+            const uint32_t before = p.core->frameCounter(p.core);
+            p.core->runLoop(p.core);
+            progressed = true;
+            if (p.core->frameCounter(p.core) != before) {
+                ++p.frame;
+                p.needKeys = true;
+                if (p.frame % kHashInterval == 0) {
+                    p.hashes.emplace_back(p.frame, ramHash(p.id));
+                    if (p.hashes.size() > 64) p.hashes.pop_front();
+                }
+                unsigned w, h;
+                p.core->desiredVideoDimensions(p.core, &w, &h);
+                if (w != p.w || h != p.h) {
+                    p.w = w;
+                    p.h = h;
+                    p.core->setVideoBuffer(p.core, reinterpret_cast<color_t*>(p.video.data()), w);
+                }
+                // Only the app reads the local player's sound; keep the others from filling up.
+                if (p.id != 0) {
+                    for (int ch = 0; ch < 2; ++ch) blip_clear(p.core->getAudioChannel(p.core, ch));
+                }
+            }
+        }
+        if (!progressed) break;
+        any = true;
+    }
+    return any;
+}
+
+bool LinkEngine::hashAt(int player, uint32_t frame, uint32_t* out) const {
+    for (const auto& [f, h] : players_[player]->hashes) {
+        if (f == frame) {
+            *out = h;
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t LinkEngine::frame(int player) const { return players_[player]->frame; }
+mCore* LinkEngine::core(int player) { return players_[player]->core; }
+const uint32_t* LinkEngine::pixels(int player) const { return players_[player]->video.data(); }
+unsigned LinkEngine::width(int player) const { return players_[player]->w; }
+unsigned LinkEngine::height(int player) const { return players_[player]->h; }
+
+std::vector<uint8_t> LinkEngine::saveData(int player) {
+    std::vector<uint8_t> out;
+    mCore* c = players_[player]->core;
+    void* sram = nullptr;
+    size_t size = c->savedataClone(c, &sram);
+    if (sram && size) out.assign(static_cast<uint8_t*>(sram), static_cast<uint8_t*>(sram) + size);
+    std::free(sram);
+    return out;
+}
+
+uint32_t LinkEngine::ramHash(int player) {
+    mCore* c = players_[player]->core;
+    // FNV-1a over work RAM (GB: C000-DFFF, GBA: 02000000 + 03000000 areas).
+    uint32_t h = 2166136261u;
+    auto mix = [&](uint32_t start, uint32_t len) {
+        for (uint32_t a = start; a < start + len; ++a) {
+            h ^= c->rawRead8(c, a, -1);
+            h *= 16777619u;
+        }
+    };
+    if (c->platform(c) == mPLATFORM_GB) {
+        mix(0xC000, 0x2000);
+    } else {
+        mix(0x02000000, 0x40000);
+        mix(0x03000000, 0x8000);
+    }
+    return h;
+}
+
+}  // namespace pl
