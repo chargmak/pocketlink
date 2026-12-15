@@ -1,0 +1,58 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, ARM64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -S . -B build -A ${{ matrix.arch }} -DPL_BUILD_TESTS=${{ matrix.arch == 'x64' && 'ON' || 'OFF' }}
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/Release/pocketlink.exe dist/
+          Copy-Item README.md dist/
+          Copy-Item external/mgba/LICENSE dist/LICENSE-mGBA.txt
+          Copy-Item external/SDL/LICENSE.txt dist/LICENSE-SDL.txt
+          Copy-Item external/imgui/LICENSE.txt dist/LICENSE-imgui.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketLink-windows-${{ matrix.arch }}
+          path: dist/
+
+  linux-tests:
+    name: Core tests (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build
+        run: |
+          cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+            -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_UNIX_CONSOLE_BUILD=ON
+          cmake --build build --target core_smoke --parallel
+      - name: Fetch public test ROMs
+        run: |
+          mkdir roms
+          curl -sSfL -o roms/cpu_instrs.gb https://raw.githubusercontent.com/retrio/gb-test-roms/master/cpu_instrs/cpu_instrs.gb
+          curl -sSfL -o roms/arm.gba https://raw.githubusercontent.com/jsmolka/gba-tests/master/arm/arm.gba
+      - name: Run
+        run: |
+          ./build/core_smoke roms/cpu_instrs.gb 3600
+          ./build/core_smoke roms/arm.gba 120

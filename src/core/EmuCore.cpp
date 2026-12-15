@@ -1,0 +1,197 @@
+#include "core/EmuCore.h"
+
+#include <mgba/core/blip_buf.h>
+#include <mgba/core/config.h>
+#include <mgba/core/core.h>
+#include <mgba/core/log.h>
+#include <mgba/core/serialize.h>
+#include <mgba-util/vfs.h>
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+
+namespace pl {
+
+namespace {
+constexpr size_t kAudioBufferSamples = 2048;
+
+// mGBA logs every unusual hardware access by default; only keep real errors.
+void quietLog(mLogger*, int category, mLogLevel level, const char* format, va_list args) {
+    if (!(level & (mLOG_FATAL | mLOG_ERROR))) return;
+    std::fprintf(stderr, "[%s] ", mLogCategoryName(category));
+    std::vfprintf(stderr, format, args);
+    std::fputc('\n', stderr);
+}
+mLogger gQuietLogger{quietLog, nullptr};
+}
+
+const char* systemName(System s) {
+    switch (s) {
+    case System::GB: return "Game Boy";
+    case System::GBC: return "Game Boy Color";
+    case System::GBA: return "Game Boy Advance";
+    default: return "None";
+    }
+}
+
+EmuCore::EmuCore() { mLogSetDefaultLogger(&gQuietLogger); }
+EmuCore::~EmuCore() { unload(); }
+
+bool EmuCore::load(const std::string& romPath, const CorePaths& paths, std::string* error) {
+    unload();
+
+    mCore* core = mCoreFind(romPath.c_str());
+    if (!core) {
+        if (error) *error = "Not a Game Boy / Game Boy Color / Game Boy Advance ROM";
+        return false;
+    }
+    if (!core->init(core)) {
+        if (error) *error = "Failed to initialise emulator core";
+        return false;
+    }
+
+    // Configure in-memory only: we never read mGBA's own config.ini so this app
+    // is self-contained and behaves the same on every device.
+    mCoreInitConfig(core, nullptr);
+    mCoreConfigSetDefaultValue(&core->config, "savegamePath", paths.saveDir.c_str());
+    mCoreConfigSetDefaultValue(&core->config, "savestatePath", paths.stateDir.c_str());
+    mCoreConfigSetDefaultIntValue(&core->config, "audioBuffers", (int) kAudioBufferSamples);
+    bool anyBios = false;
+    auto setBios = [&](const char* key, const std::string& path) {
+        if (!path.empty()) {
+            mCoreConfigSetDefaultValue(&core->config, key, path.c_str());
+            anyBios = true;
+        }
+    };
+    setBios("gba.bios", paths.biosGba);
+    setBios("gb.bios", paths.biosGb);
+    setBios("gbc.bios", paths.biosGbc);
+    mCoreConfigSetDefaultIntValue(&core->config, "useBios", anyBios ? 1 : 0);
+    mCoreLoadForeignConfig(core, &core->config);
+
+    unsigned w = 0, h = 0;
+    core->desiredVideoDimensions(core, &w, &h);
+    // Allocate for the largest screen (GBA 240x160, SGB 256x224) so later
+    // dimension changes never overflow the buffer.
+    video_.assign(256 * 224, 0);
+    core->setVideoBuffer(core, reinterpret_cast<color_t*>(video_.data()), w);
+
+    if (!mCoreLoadFile(core, romPath.c_str())) {
+        if (error) *error = "Could not open ROM file";
+        mCoreConfigDeinit(&core->config);
+        core->deinit(core);
+        return false;
+    }
+    mCoreAutoloadSave(core);
+    core->reset(core);
+
+    core->desiredVideoDimensions(core, &w, &h);
+    core->setVideoBuffer(core, reinterpret_cast<color_t*>(video_.data()), w);
+    width_ = w;
+    height_ = h;
+
+    if (core->platform(core) == mPLATFORM_GBA) {
+        system_ = System::GBA;
+    } else {
+        // CGB flag in the cartridge header (0x80 = CGB enhanced, 0xC0 = CGB only)
+        uint8_t cgb = static_cast<uint8_t>(core->rawRead8(core, 0x143, -1));
+        system_ = (cgb & 0x80) ? System::GBC : System::GB;
+    }
+
+    char title[32] = {};
+    core->getGameTitle(core, title);
+    title_ = title;
+    romPath_ = romPath;
+    core_ = core;
+    setAudioRate(audioRate_);
+    return true;
+}
+
+void EmuCore::unload() {
+    if (!core_) return;
+    core_->unloadROM(core_);  // flushes battery save to disk
+    mCoreConfigDeinit(&core_->config);
+    core_->deinit(core_);
+    core_ = nullptr;
+    system_ = System::None;
+    title_.clear();
+    romPath_.clear();
+}
+
+void EmuCore::reset() {
+    if (core_) core_->reset(core_);
+}
+
+void EmuCore::runFrame() {
+    if (!core_) return;
+    core_->runFrame(core_);
+    unsigned w = 0, h = 0;
+    core_->desiredVideoDimensions(core_, &w, &h);
+    if (w != width_ || h != height_) {  // e.g. Super Game Boy border toggled
+        width_ = w;
+        height_ = h;
+        core_->setVideoBuffer(core_, reinterpret_cast<color_t*>(video_.data()), w);
+    }
+}
+
+void EmuCore::setKeys(uint32_t keys) {
+    if (core_) core_->setKeys(core_, keys);
+}
+
+double EmuCore::fps() const {
+    if (!core_) return 60.0;
+    return static_cast<double>(core_->frequency(core_)) / core_->frameCycles(core_);
+}
+
+void EmuCore::setAudioRate(int hz) {
+    audioRate_ = hz;
+    if (!core_) return;
+    double clock = core_->frequency(core_);
+    for (int ch = 0; ch < 2; ++ch) {
+        blip_t* b = core_->getAudioChannel(core_, ch);
+        blip_set_rates(b, clock, hz);
+    }
+}
+
+size_t EmuCore::readAudio(int16_t* out, size_t maxFrames) {
+    if (!core_) return 0;
+    blip_t* left = core_->getAudioChannel(core_, 0);
+    blip_t* right = core_->getAudioChannel(core_, 1);
+    size_t avail = static_cast<size_t>(std::min(blip_samples_avail(left), blip_samples_avail(right)));
+    size_t n = std::min(avail, maxFrames);
+    blip_read_samples(left, out, static_cast<int>(n), 1);
+    blip_read_samples(right, out + 1, static_cast<int>(n), 1);
+    return n;
+}
+
+bool EmuCore::saveState(int slot) {
+    return core_ && mCoreSaveState(core_, slot, SAVESTATE_SAVEDATA | SAVESTATE_SCREENSHOT | SAVESTATE_RTC);
+}
+
+bool EmuCore::loadState(int slot) {
+    return core_ && mCoreLoadState(core_, slot, SAVESTATE_RTC);
+}
+
+std::vector<uint8_t> EmuCore::saveStateToMemory() {
+    std::vector<uint8_t> out;
+    if (!core_) return out;
+    VFile* vf = VFileMemChunk(nullptr, 0);
+    if (mCoreSaveStateNamed(core_, vf, SAVESTATE_SAVEDATA | SAVESTATE_RTC)) {
+        out.resize(static_cast<size_t>(vf->size(vf)));
+        vf->seek(vf, 0, SEEK_SET);
+        vf->read(vf, out.data(), out.size());
+    }
+    vf->close(vf);
+    return out;
+}
+
+bool EmuCore::loadStateFromMemory(const std::vector<uint8_t>& data) {
+    if (!core_ || data.empty()) return false;
+    VFile* vf = VFileFromConstMemory(data.data(), data.size());
+    bool ok = mCoreLoadStateNamed(core_, vf, SAVESTATE_RTC);
+    vf->close(vf);
+    return ok;
+}
+
+}  // namespace pl

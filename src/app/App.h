@@ -1,0 +1,72 @@
+#pragma once
+
+#include <SDL3/SDL.h>
+
+#include <deque>
+#include <memory>
+#include <string>
+
+#include "app/Input.h"
+#include "app/Paths.h"
+#include "core/EmuCore.h"
+
+namespace pl {
+
+class App {
+public:
+    bool init(int argc, char** argv);
+    void run();
+    void shutdown();
+
+    // Called from the file dialog callback (may be another thread).
+    void requestOpen(const std::string& path);
+
+private:
+    void handleEvent(const SDL_Event& e);
+    void handleHotkey(const SDL_KeyboardEvent& k);
+    void openRom(const std::string& path);
+    void saveState();
+    void loadState();
+    void toggleFullscreen();
+    void stepEmulation();
+    void pushAudio();
+    void render();
+    void drawUi();
+    void showOpenDialog();
+    void toast(std::string msg);
+    void loadSettings();
+    void saveSettings();
+    void resizeWindowToScale();
+
+    SDL_Window* window_ = nullptr;
+    SDL_Renderer* renderer_ = nullptr;
+    SDL_Texture* screen_ = nullptr;
+    SDL_AudioStream* audio_ = nullptr;
+    int audioRate_ = 48000;
+
+    AppPaths paths_;
+    EmuCore core_;
+    Input input_;
+
+    bool running_ = true;
+    bool paused_ = false;
+    bool fastForward_ = false;   // toggled
+    bool holdFast_ = false;      // Tab held
+    int fastSpeed_ = 4;
+    int scale_ = 3;
+    bool integerScale_ = true;
+    bool showMenu_ = true;
+    bool showAbout_ = false;
+    int stateSlot_ = 1;
+    unsigned texW_ = 0, texH_ = 0;
+
+    uint64_t nextFrameNs_ = 0;
+    std::deque<std::string> recent_;
+    std::string toast_;
+    uint64_t toastUntil_ = 0;
+
+    SDL_Mutex* pendingLock_ = nullptr;
+    std::string pendingOpen_;
+};
+
+}  // namespace pl

@@ -1,0 +1,53 @@
+cmake_minimum_required(VERSION 3.21)
+project(PocketLink VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+# ---- mGBA core (static library only, no frontends or optional deps) ----
+set(LIBMGBA_ONLY ON CACHE BOOL "" FORCE)
+set(M_CORE_GB ON CACHE BOOL "" FORCE)
+set(M_CORE_GBA ON CACHE BOOL "" FORCE)
+add_subdirectory(external/mgba EXCLUDE_FROM_ALL)
+
+# ---- SDL3 (static) ----
+set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+add_subdirectory(external/SDL EXCLUDE_FROM_ALL)
+
+# ---- Dear ImGui ----
+set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/imgui)
+add_library(imgui STATIC
+  ${IMGUI_DIR}/imgui.cpp ${IMGUI_DIR}/imgui_draw.cpp ${IMGUI_DIR}/imgui_tables.cpp
+  ${IMGUI_DIR}/imgui_widgets.cpp
+  ${IMGUI_DIR}/backends/imgui_impl_sdl3.cpp ${IMGUI_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
+target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
+target_link_libraries(imgui PUBLIC SDL3::SDL3-static)
+
+# ---- Emulator core wrapper (shared by desktop and Android) ----
+add_library(pl_core STATIC src/core/EmuCore.cpp)
+target_include_directories(pl_core PUBLIC src)
+target_link_libraries(pl_core PUBLIC mgba)
+
+# ---- App ----
+add_executable(pocketlink WIN32
+  src/app/main.cpp src/app/App.cpp src/app/Input.cpp src/app/Paths.cpp)
+target_link_libraries(pocketlink PRIVATE pl_core imgui SDL3::SDL3-static)
+if(MSVC)
+  target_compile_options(pocketlink PRIVATE /W4 /utf-8)
+else()
+  target_compile_options(pocketlink PRIVATE -Wall -Wextra)
+endif()
+
+# ---- Tests ----
+option(PL_BUILD_TESTS "Build headless core tests" ON)
+if(PL_BUILD_TESTS)
+  enable_testing()
+  add_executable(core_smoke tests/core_smoke.cpp)
+  target_link_libraries(core_smoke PRIVATE pl_core)
+endif()
