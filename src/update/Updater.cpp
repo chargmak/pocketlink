@@ -5,6 +5,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "monocypher-ed25519.h"
+
 #include "net/Http.h"
 #include "sync/Sha256.h"
 
@@ -41,6 +43,22 @@ const char* platformKey() {
 #endif
 }
 
+static bool fromHex(const std::string& hex, uint8_t* out, size_t n) {
+    if (hex.size() != n * 2) return false;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned v = 0;
+        if (std::sscanf(hex.c_str() + 2 * i, "%2x", &v) != 1) return false;
+        out[i] = static_cast<uint8_t>(v);
+    }
+    return true;
+}
+
+bool verifySignature(const std::string& payload, const std::string& sigHex, const std::string& pubHex) {
+    uint8_t sig[64], pub[32];
+    if (!fromHex(sigHex, sig, 64) || !fromHex(pubHex, pub, 32)) return false;
+    return crypto_ed25519_check(sig, pub, reinterpret_cast<const uint8_t*>(payload.data()), payload.size()) == 0;
+}
+
 static std::string trimSlash(std::string s) {
     while (!s.empty() && s.back() == '/') s.pop_back();
     return s;
@@ -54,14 +72,27 @@ std::optional<UpdateInfo> check(const std::string& server, std::string* error, c
     if (error) error->clear();
     if (server.empty()) return fail("no server set");
     const std::string base = trimSlash(server);
+    const std::string pubHex = PL_UPDATE_PUBKEY;
+    const bool signedOnly = pubHex.size() == 64;
     net::Request req;
-    req.url = base + "/updates/manifest.json";
+    // Release builds only trust the signed list: {"payload": "<manifest JSON>", "sig": "<hex>"}.
+    req.url = base + (signedOnly ? "/updates/manifest.signed.json" : "/updates/manifest.json");
     net::Response res = net::send(req);
     if (res.status == 0) return fail("offline (" + res.error + ")");
     if (res.status == 404) return std::nullopt;  // nothing published yet
     if (!res.ok()) return fail("server returned " + std::to_string(res.status));
 
-    json m = json::parse(res.text(), nullptr, false);
+    std::string text = res.text();
+    if (signedOnly) {
+        json env = json::parse(text, nullptr, false);
+        if (env.is_discarded() || !env.is_object()) return fail("bad update list");
+        std::string payload = env.value("payload", "");
+        if (!verifySignature(payload, env.value("sig", ""), pubHex)) {
+            return fail("the update list isn't signed by PocketLink; not updating");
+        }
+        text = payload;
+    }
+    json m = json::parse(text, nullptr, false);
     if (m.is_discarded() || !m.is_object()) return fail("bad update list");
     const char* key = platform ? platform : platformKey();
     if (!*key) return std::nullopt;

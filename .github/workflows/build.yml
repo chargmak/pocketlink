@@ -121,7 +121,9 @@ jobs:
       - name: Build
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev
-          cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+          # A throwaway signing key, so the signed update list path is tested too.
+          PUB=$(node -e 'const c=require("crypto");const {publicKey,privateKey}=c.generateKeyPairSync("ed25519");require("fs").writeFileSync("/tmp/testkey.pem",privateKey.export({type:"pkcs8",format:"pem"}));console.log(publicKey.export({type:"spki",format:"der"}).subarray(-32).toString("hex"))')
+          cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DPL_UPDATE_PUBKEY=$PUB \
             -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_UNIX_CONSOLE_BUILD=ON
           cmake --build build --target core_smoke save_apply sync_test update_test link_test link_session_test --parallel
       - name: Fetch public test ROMs
@@ -163,6 +165,7 @@ jobs:
         run: |
           mkdir -p /tmp/updsrv/updates/7 && head -c 300000 /dev/urandom > /tmp/updsrv/updates/7/app.bin
           python3 -c "import hashlib,json;d=open('/tmp/updsrv/updates/7/app.bin','rb').read();json.dump({'build':7,'version':'0.1.7','files':{'test':{'url':'/updates/7/app.bin','sha256':hashlib.sha256(d).hexdigest(),'size':len(d)}}},open('/tmp/updsrv/updates/manifest.json','w'))"
+          SIGN_KEY_FILE=/tmp/testkey.pem node tools/sign-manifest.js /tmp/updsrv/updates/manifest.json /tmp/updsrv/updates/manifest.signed.json
           (cd /tmp/updsrv && python3 -m http.server 8799 > /dev/null 2>&1 &)
           sleep 1
           ./build/update_test http://127.0.0.1:8799
@@ -209,6 +212,15 @@ jobs:
           json.dump(m, open("upd/manifest.json", "w"), indent=1)
           print(json.dumps(m, indent=1))
           PY
+      - name: Sign the update list
+        env:
+          PL_UPDATE_SIGNING_KEY: ${{ secrets.PL_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$PL_UPDATE_SIGNING_KEY" ]; then
+            echo "::error::Add the PL_UPDATE_SIGNING_KEY secret (project files: pocketlink/update-signing-key). Apps from 0.1.27 on only accept a signed update list."
+            exit 1
+          fi
+          node tools/sign-manifest.js upd/manifest.json upd/manifest.signed.json
       - name: Upload to Cloudflare R2
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
@@ -221,6 +233,8 @@ jobs:
             $W r2 object put "pocketlink-files/updates/$BUILD/$(basename $f)" --file "$f" --remote
           done
           # Manifest last, so apps never see a version whose files aren't there yet.
-          $W r2 object put pocketlink-files/updates/manifest.json --file upd/manifest.json \
+          $W r2 object put pocketlink-files/updates/manifest.signed.json --file upd/manifest.signed.json \
             --content-type application/json --remote
+          $W r2 object put pocketlink-files/updates/manifest.json --file upd/manifest.json \
+            --content-type application/json --remote  # read by versions before 0.1.27
 

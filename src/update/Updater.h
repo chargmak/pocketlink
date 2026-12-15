@@ -29,6 +29,8 @@ const char* platformKey();
 // On failure returns std::nullopt and sets *error.
 // `platform` overrides platformKey() (for tests).
 std::optional<UpdateInfo> check(const std::string& server, std::string* error, const char* platform = nullptr);
+// Ed25519 check of the signed update list (hex signature and public key).
+bool verifySignature(const std::string& payload, const std::string& sigHex, const std::string& pubHex);
 
 // Downloads and verifies the update into `destPath`.
 bool download(const UpdateInfo& info, const std::string& destPath, std::string* error);
