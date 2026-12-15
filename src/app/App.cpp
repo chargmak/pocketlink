@@ -103,6 +103,7 @@ bool App::init(int argc, char** argv) {
         showMenu_ = p == "menu";
         showSync_ = p == "sync";
         showDisplay_ = p == "display";
+        showCheats_ = p == "cheats";
         showAbout_ = p == "help";
         if (p.rfind("link", 0) == 0) openLinkPage();
         if (p == "link-host") linkStart(true);
@@ -216,12 +217,18 @@ void App::handleEvent(const SDL_Event& e) {
     case SDL_EVENT_KEY_DOWN:
         if (!ImGui::GetIO().WantCaptureKeyboard) handleHotkey(e.key);
         if (e.key.scancode == SDL_SCANCODE_TAB) holdFast_ = true;
+        if (e.key.scancode == SDL_SCANCODE_GRAVE && !ImGui::GetIO().WantCaptureKeyboard) holdRewind_ = true;
         break;
     case SDL_EVENT_KEY_UP:
         if (e.key.scancode == SDL_SCANCODE_TAB) holdFast_ = false;
+        if (e.key.scancode == SDL_SCANCODE_GRAVE) holdRewind_ = false;
         break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         if (e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) fastForward_ = !fastForward_;
+        if (e.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK) holdRewind_ = true;
+        break;
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (e.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK) holdRewind_ = false;
         break;
     default:
         break;
@@ -329,6 +336,12 @@ void App::stepEmulation() {
     // If we fell far behind (window drag, breakpoint), don't try to catch up.
     if (now - nextFrameNs_ > frameNs * 4) nextFrameNs_ = now;
 
+    if ((holdRewind_ || touch_.rewinding()) && core_.rewindEnabled()) {
+        core_.rewindStep();
+        if (audio_) SDL_ClearAudioStream(audio_);
+        nextFrameNs_ += frameNs;
+        return;
+    }
     const int frames = fast ? fastSpeed_ : 1;
     core_.setKeys(input_.keys() | touch_.keys());
     for (int i = 0; i < frames; ++i) {
@@ -362,8 +375,8 @@ void App::render() {
             texH_ = h;
             screen_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_XBGR8888,
                                         SDL_TEXTUREACCESS_STREAMING, texW_, texH_);
-            SDL_SetTextureScaleMode(screen_, SDL_SCALEMODE_NEAREST);
         }
+        SDL_SetTextureScaleMode(screen_, filter_ == 1 ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
         SDL_UpdateTexture(screen_, nullptr, pixels, static_cast<int>(texW_ * 4));
     }
 
@@ -375,6 +388,7 @@ void App::render() {
         SDL_GetWindowSize(window_, &ww, &wh);
         float top = (showMenu_ && !mobile_) ? ImGui::GetFrameHeight() : 0.0f;
         touch_.setFastForwardShown(!linked);
+        touch_.setRewindShown(!linked && core_.rewindEnabled());
         gameRect_ = touch_.layout(float(ww), float(wh), top, float(texW_), float(texH_));
         touch_.draw(ImGui::GetBackgroundDrawList(), linked ? texW_ == 240 : core_.system() == System::GBA);
     }
@@ -397,6 +411,21 @@ void App::render() {
         }
         SDL_FRect dst{g.x * px, g.y * px, g.w * px, g.h * px};
         SDL_RenderTexture(renderer_, screen_, nullptr, &dst);
+        // LCD grid: thin dark lines between the console's pixels, like a real screen.
+        const float cell = dst.w / float(texW_);
+        if (filter_ == 2 && cell >= 3.0f) {
+            SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(renderer_, 0, 0, 0, cell >= 5.0f ? 90 : 60);
+            const float lw = std::max(1.0f, std::floor(cell / 5.0f));
+            for (unsigned x = 1; x < texW_; ++x) {
+                SDL_FRect r{dst.x + x * cell - lw / 2, dst.y, lw, dst.h};
+                SDL_RenderFillRect(renderer_, &r);
+            }
+            for (unsigned y = 1; y < texH_; ++y) {
+                SDL_FRect r{dst.x, dst.y + y * cell - lw / 2, dst.w, lw};
+                SDL_RenderFillRect(renderer_, &r);
+            }
+        }
     }
     ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer_);
     debugScreenshot();
@@ -432,6 +461,13 @@ void App::drawUi() {
             if (ImGui::MenuItem("Reset", key("Ctrl+R"))) core_.reset();
             ImGui::MenuItem("Fast-forward", key("Tab (hold)"), &fastForward_);
             ImGui::SliderInt("FF speed", &fastSpeed_, 2, 10, "%dx");
+            bool rw = core_.rewindEnabled();
+            if (ImGui::MenuItem("Rewind", key("` (hold)"), &rw)) {
+                core_.setRewindEnabled(rw);
+                saveSettings();
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("Cheats...")) showCheats_ = true;
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("State", core_.loaded())) {
@@ -459,6 +495,16 @@ void App::drawUi() {
                     }
                 }
                 ImGui::MenuItem("Integer scaling", nullptr, &integerScale_);
+            }
+            if (ImGui::BeginMenu("Screen filter")) {
+                const char* names[] = {"Sharp pixels", "Smooth", "LCD grid"};
+                for (int i = 0; i < 3; ++i) {
+                    if (ImGui::MenuItem(names[i], nullptr, filter_ == i)) {
+                        filter_ = i;
+                        saveSettings();
+                    }
+                }
+                ImGui::EndMenu();
             }
             bool border = core_.sgbBorder();
             if (ImGui::MenuItem("Super Game Boy border", nullptr, &border)) {
@@ -535,6 +581,7 @@ void App::drawUi() {
     }
 
     drawLinkPage();
+    drawCheats();
     drawLinkStatus();
     drawSyncWindow();
     drawConflict();
@@ -542,16 +589,18 @@ void App::drawUi() {
 
     if (showAbout_ && beginPage(mobile_ ? "Help" : "Controls & about", &showAbout_)) {
         if (mobile_) {
-            ImGui::TextWrapped("Touch: the = button opens the game menu, >> turns fast-forward on or off.");
+            ImGui::TextWrapped("Touch: the = button opens the game menu, >> turns fast-forward on or off, "
+                               "and holding << rewinds the last 30 seconds.");
             ImGui::TextWrapped("Back button: opens the game menu, or goes back a page.");
             ImGui::TextWrapped("Controller: buttons work by position like a Game Boy (right = A, bottom = B). "
-                               "The Home button opens the game menu, and the controller can move around menus.");
+                               "The Home button opens the game menu, and the controller can move around menus. "
+                               "Hold the left stick down to rewind.");
         } else {
             ImGui::Text("Keyboard: arrows = D-pad, X = A, Z = B, A = L, S = R");
             ImGui::Text("          Enter = Start, Backspace = Select");
-            ImGui::Text("Gamepad:  Nintendo layout by position, R3 toggles fast-forward");
+            ImGui::Text("Gamepad:  Nintendo layout by position, R3 toggles fast-forward, hold L3 to rewind");
             ImGui::Separator();
-            ImGui::Text("Tab hold = fast-forward   F5 / F8 = save / load state");
+            ImGui::Text("Tab hold = fast-forward   ` hold = rewind   F5 / F8 = save / load state");
             ImGui::Text("Shift+1..9 = pick state slot   F11 = fullscreen   Esc = menu");
         }
         if (!mobile_) {
@@ -1063,6 +1112,8 @@ void App::loadSettings() {
         else if (k == "integerScale") integerScale_ = v == "1";
         else if (k == "sgbBorder") core_.setSgbBorder(v == "1");
         else if (k == "playerName") SDL_strlcpy(playerName_, v.c_str(), sizeof(playerName_));
+        else if (k == "rewind") core_.setRewindEnabled(v == "1");
+        else if (k == "filter") filter_ = std::clamp(std::atoi(v.c_str()), 0, 2);
         else if (k == "fastSpeed") fastSpeed_ = std::clamp(std::atoi(v.c_str()), 2, 10);
         else if (k == "recent" && recent_.size() < kMaxRecent) recent_.push_back(v);
     }
@@ -1074,6 +1125,8 @@ void App::saveSettings() {
     out << "integerScale=" << (integerScale_ ? 1 : 0) << "\n";
     out << "sgbBorder=" << (core_.sgbBorder() ? 1 : 0) << "\n";
     out << "fastSpeed=" << fastSpeed_ << "\n";
+    out << "rewind=" << (core_.rewindEnabled() ? 1 : 0) << "\n";
+    out << "filter=" << filter_ << "\n";
     if (playerName_[0]) out << "playerName=" << playerName_ << "\n";
     for (const auto& r : recent_) out << "recent=" << r << "\n";
 }

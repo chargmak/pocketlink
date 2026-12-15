@@ -76,6 +76,8 @@ private:
     void drawMobileHome();
     void drawMobileMenu();
     void drawDisplayOptions();
+    void drawCheats();
+    void drawFilterChoice();
     bool bigButton(const char* label, float widthFrac = 1.0f);
     void closeGame();
     bool closeTopPage();
@@ -142,6 +144,12 @@ private:
     bool showMenu_ = true;
     bool showAbout_ = false;
     bool showDisplay_ = false;
+    bool showCheats_ = false;
+    bool holdRewind_ = false;     // ` key or left stick click held
+    int filter_ = 0;              // 0 sharp pixels, 1 smooth, 2 LCD grid
+    char cheatName_[64] = {};
+    char cheatCode_[2048] = {};
+    std::string cheatError_;
     int stateSlot_ = 1;
     unsigned texW_ = 0, texH_ = 0;
 

@@ -3,7 +3,9 @@
 #include <mgba/core/blip_buf.h>
 #include <mgba/core/config.h>
 #include <mgba/core/core.h>
+#include <mgba/core/cheats.h>
 #include <mgba/core/log.h>
+#include <mgba/core/rewind.h>
 #include <mgba/core/serialize.h>
 #include <mgba-util/vfs.h>
 #include <mgba/internal/gb/gb.h>
@@ -11,6 +13,7 @@
 #include <fcntl.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstdarg>
 #include <cstdio>
@@ -151,12 +154,29 @@ bool EmuCore::load(const std::string& romPath, const CorePaths& paths, std::stri
     romPath_ = romPath;
     core->checksum(core, &crc32_, mCHECKSUM_CRC32);
     core_ = core;
+    {
+        std::string base = savePath_.substr(savePath_.find_last_of("/\\") + 1);
+        base = base.substr(0, base.size() - 4);  // drop .sav
+        std::string dir = paths.stateDir;
+        if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += '/';
+        cheatPath_ = dir + base + ".cheats";
+        if (mCheatDevice* dev = core_->cheatDevice(core_)) {
+            if (VFile* vf = VFileOpen(cheatPath_.c_str(), O_RDONLY)) {
+                mCheatParseFile(dev, vf);
+                vf->close(vf);
+            }
+        }
+    }
+    startRewind();
     setAudioRate(audioRate_);
     return true;
 }
 
 void EmuCore::unload() {
     if (!core_) return;
+    stopRewind();
+    if (mCheatDevice* dev = core_->cheatDevice(core_)) mCheatDeviceClear(dev);
+    cheatPath_.clear();
     core_->unloadROM(core_);  // flushes battery save to disk
     mCoreConfigDeinit(&core_->config);
     core_->deinit(core_);
@@ -194,6 +214,7 @@ void EmuCore::reset() {
 void EmuCore::runFrame() {
     if (!core_) return;
     core_->runFrame(core_);
+    if (rewind_ && (++rewindTick_ & 1) == 0) mCoreRewindAppend(rewind_, core_);
     unsigned w = 0, h = 0;
     core_->desiredVideoDimensions(core_, &w, &h);
     if (w != width_ || h != height_) {  // e.g. Super Game Boy border toggled
@@ -270,6 +291,130 @@ bool EmuCore::loadStateFromMemory(const std::vector<uint8_t>& data) {
     bool ok = mCoreLoadStateNamed(core_, vf, SAVESTATE_RTC);
     vf->close(vf);
     return ok;
+}
+
+// ------------------------------------------------------------------- rewind
+
+void EmuCore::startRewind() {
+    if (!core_ || !rewindOn_ || rewind_) return;
+    // libmgba is built with thread types our headers may not see (USE_PTHREADS),
+    // so the struct can be bigger than sizeof() here: give it room, zeroed.
+    rewind_ = static_cast<mCoreRewindContext*>(std::calloc(1, sizeof(mCoreRewindContext) + 1024));
+    mCoreRewindContextInit(rewind_, 900, false);  // 900 x 2 frames = 30 s
+    rewindTick_ = 0;
+}
+
+void EmuCore::stopRewind() {
+    if (!rewind_) return;
+    mCoreRewindContextDeinit(rewind_);
+    std::free(rewind_);
+    rewind_ = nullptr;
+}
+
+void EmuCore::setRewindEnabled(bool on) {
+    rewindOn_ = on;
+    if (on) startRewind();
+    else stopRewind();
+}
+
+bool EmuCore::rewindStep() {
+    if (!core_ || !rewind_) return false;
+    if (!mCoreRewindRestore(rewind_, core_)) return false;
+    // Show the restored moment and drop its sound.
+    core_->runFrame(core_);
+    for (int ch = 0; ch < 2; ++ch) blip_clear(core_->getAudioChannel(core_, ch));
+    return true;
+}
+
+// ------------------------------------------------------------------- cheats
+
+std::vector<EmuCore::Cheat> EmuCore::cheats() const {
+    std::vector<Cheat> out;
+    if (!core_) return out;
+    mCheatDevice* dev = core_->cheatDevice(core_);
+    if (!dev) return out;
+    for (size_t i = 0; i < mCheatSetsSize(&dev->cheats); ++i) {
+        mCheatSet* set = *mCheatSetsGetPointer(&dev->cheats, i);
+        Cheat c;
+        c.name = set->name ? set->name : "";
+        c.enabled = set->enabled;
+        for (size_t l = 0; l < StringListSize(&set->lines); ++l) {
+            if (l) c.code += "\n";
+            c.code += *StringListGetPointer(&set->lines, l);
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+bool EmuCore::addCheat(const std::string& name, const std::string& code, std::string* error) {
+    if (!core_) return false;
+    mCheatDevice* dev = core_->cheatDevice(core_);
+    if (!dev) {
+        if (error) *error = "Cheats aren't available for this game";
+        return false;
+    }
+    mCheatSet* set = dev->createSet(dev, name.c_str());
+    // One code per line; spaces, dashes and colons inside a code are fine.
+    size_t start = 0;
+    int lines = 0;
+    bool ok = true;
+    while (start <= code.size()) {
+        size_t end = code.find_first_of("\r\n", start);
+        if (end == std::string::npos) end = code.size();
+        std::string line = code.substr(start, end - start);
+        while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) line.pop_back();
+        size_t lead = line.find_first_not_of(" \t");
+        line = lead == std::string::npos ? "" : line.substr(lead);
+        if (!line.empty()) {
+            if (!mCheatAddLine(set, line.c_str(), 0)) {
+                ok = false;
+                if (error) *error = "This code isn't recognized: " + line;
+                break;
+            }
+            ++lines;
+        }
+        start = end + 1;
+    }
+    if (!ok || lines == 0) {
+        if (ok && error) *error = "Type or paste a code first";
+        mCheatSetDeinit(set);
+        return false;
+    }
+    set->enabled = true;
+    mCheatAddSet(dev, set);
+    saveCheats();
+    return true;
+}
+
+void EmuCore::setCheatEnabled(size_t i, bool on) {
+    if (!core_) return;
+    mCheatDevice* dev = core_->cheatDevice(core_);
+    if (!dev || i >= mCheatSetsSize(&dev->cheats)) return;
+    mCheatSet* set = *mCheatSetsGetPointer(&dev->cheats, i);
+    set->enabled = on;
+    mCheatRefresh(dev, set);
+    saveCheats();
+}
+
+void EmuCore::removeCheat(size_t i) {
+    if (!core_) return;
+    mCheatDevice* dev = core_->cheatDevice(core_);
+    if (!dev || i >= mCheatSetsSize(&dev->cheats)) return;
+    mCheatSet* set = *mCheatSetsGetPointer(&dev->cheats, i);
+    mCheatRemoveSet(dev, set);
+    mCheatSetDeinit(set);
+    saveCheats();
+}
+
+void EmuCore::saveCheats() {
+    if (!core_ || cheatPath_.empty()) return;
+    mCheatDevice* dev = core_->cheatDevice(core_);
+    if (!dev) return;
+    if (VFile* vf = VFileOpen(cheatPath_.c_str(), O_CREAT | O_TRUNC | O_WRONLY)) {
+        mCheatSaveFile(dev, vf);
+        vf->close(vf);
+    }
 }
 
 }  // namespace pl

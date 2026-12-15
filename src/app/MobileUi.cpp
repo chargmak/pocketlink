@@ -45,7 +45,7 @@ bool App::beginPage(const char* title, bool* open) {
 }
 
 bool App::closeTopPage() {
-    for (bool* p : {&showSync_, &showUpdate_, &showAbout_, &showDisplay_, &showLink_}) {
+    for (bool* p : {&showSync_, &showUpdate_, &showAbout_, &showDisplay_, &showLink_, &showCheats_}) {
         if (*p) {
             *p = false;
             return true;
@@ -146,10 +146,16 @@ void App::drawMobileMenu() {
     ImGui::SeparatorText("Speed");
     if (bigButton(fastForward_ ? "Fast-forward: on" : "Fast-forward: off")) fastForward_ = !fastForward_;
     stepper("speed", ("Speed " + std::to_string(fastSpeed_) + "x").c_str(), fastSpeed_, 2, 10, 1);
+    if (bigButton(core_.rewindEnabled() ? "Rewind: on (hold <<)" : "Rewind: off")) {
+        core_.setRewindEnabled(!core_.rewindEnabled());
+        saveSettings();
+    }
 
     ImGui::SeparatorText("More");
     if (bigButton("Link with friends")) openLinkPage();
-    if (core_.system() == System::GB && bigButton("Display")) showDisplay_ = true;
+    if (bigButton("Display", 0.5f)) showDisplay_ = true;
+    ImGui::SameLine();
+    if (bigButton("Cheats", 1.0f)) showCheats_ = true;
     if (bigButton(sync_->paired() ? "Save sync: on" : "Set up save sync")) showSync_ = true;
     if (bigButton("Import a save file")) showImportSaveDialog();
     if (update_ && bigButton(("Update to " + update_->version).c_str())) showUpdate_ = true;
@@ -162,13 +168,30 @@ void App::drawMobileMenu() {
 
 void App::drawDisplayOptions() {
     if (!showDisplay_ || !beginPage("Display", &showDisplay_)) return;
-    bool border = core_.sgbBorder();
-    if (ImGui::Checkbox("Super Game Boy border", &border)) {
-        core_.setSgbBorder(border);
-        saveSettings();
+    ImGui::SeparatorText("Screen");
+    const char* names[] = {"Sharp", "Smooth", "LCD grid"};
+    for (int i = 0; i < 3; ++i) {
+        if (i) ImGui::SameLine();
+        const bool on = filter_ == i;
+        if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+        if (bigButton(names[i], i == 2 ? 1.0f : 1.0f / (3 - i))) {
+            filter_ = i;
+            saveSettings();
+        }
+        if (on) ImGui::PopStyleColor();
     }
-    ImGui::TextWrapped("Shows the decorative frame that some Game Boy games (like Pokemon Red and Blue) "
-                       "draw on a Super Game Boy. Turn it off to make the game bigger.");
+    ImGui::TextWrapped("Smooth softens the pixels. LCD grid draws the thin gaps between pixels of a real "
+                       "Game Boy screen.");
+    if (core_.system() == System::GB) {
+        ImGui::SeparatorText("Super Game Boy");
+        bool border = core_.sgbBorder();
+        if (ImGui::Checkbox("Super Game Boy border", &border)) {
+            core_.setSgbBorder(border);
+            saveSettings();
+        }
+        ImGui::TextWrapped("Shows the decorative frame that some Game Boy games (like Pokemon Red and Blue) "
+                           "draw on a Super Game Boy. Turn it off to make the game bigger.");
+    }
     ImGui::End();
 }
 

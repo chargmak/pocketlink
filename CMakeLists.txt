@@ -72,7 +72,7 @@ target_link_libraries(pl_link PUBLIC pl_core pl_sync)
 # ---- App ----
 set(PL_APP_SOURCES
   src/app/main.cpp src/app/App.cpp src/app/Input.cpp src/app/Paths.cpp src/app/TouchControls.cpp
-  src/app/MobileUi.cpp src/app/LinkUi.cpp)
+  src/app/MobileUi.cpp src/app/LinkUi.cpp src/app/CheatsUi.cpp)
 if(ANDROID)
   # SDLActivity loads libmain.so and calls SDL_main.
   add_library(pocketlink SHARED ${PL_APP_SOURCES})

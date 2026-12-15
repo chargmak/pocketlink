@@ -52,16 +52,19 @@ Rect TouchControls::layout(float W, float H, float top, float gw, float gh) {
         b_ = {W - cw * 0.72f, H * 0.66f, cw * 0.19f};
         select_ = {lx, H * 0.91f, cw * 0.12f};
         start_ = {rx, H * 0.91f, cw * 0.12f};
-        ff_ = {lx, top + H * 0.27f, cw * 0.11f};
+        ff_ = {lx + cw * 0.15f, top + H * 0.27f, cw * 0.11f};
+        rew_ = {lx - cw * 0.15f, top + H * 0.27f, cw * 0.11f};
         menu_ = {rx, top + H * 0.27f, cw * 0.11f};
         return game;
     }
     menu_ = {W - u * 0.06f, top + u * 0.06f, u * 0.045f};
     ff_ = {W - u * 0.17f, top + u * 0.06f, u * 0.045f};
-    if (H > W) {  // keep the two small buttons off the game picture
-        menu_.y = ff_.y = game.y + game.h + u * 0.06f;
-        menu_.x = W * 0.5f + u * 0.06f;
-        ff_.x = W * 0.5f - u * 0.06f;
+    rew_ = {W - u * 0.28f, top + u * 0.06f, u * 0.045f};
+    if (H > W) {  // keep the small buttons off the game picture
+        menu_.y = ff_.y = rew_.y = game.y + game.h + u * 0.06f;
+        menu_.x = W * 0.5f + u * 0.12f;
+        ff_.x = W * 0.5f;
+        rew_.x = W * 0.5f - u * 0.12f;
     }
     return game;
 }
@@ -107,18 +110,23 @@ TouchControls::Action TouchControls::handleEvent(const SDL_Event& e, float W, fl
                 tapping_[e.tfinger.fingerID] = ActMenu;
                 return None;
             }
+            if (rewShown_ && inside(x, y, rew_.x, rew_.y, rew_.r * 1.4f)) {
+                rewFingers_.insert(e.tfinger.fingerID);
+                return None;
+            }
             if (ffShown_ && inside(x, y, ff_.x, ff_.y, ff_.r * 1.4f)) {
                 tapping_[e.tfinger.fingerID] = ActFastForward;
                 return None;
             }
         }
-        if (tapping_.count(e.tfinger.fingerID)) break;
+        if (tapping_.count(e.tfinger.fingerID) || rewFingers_.count(e.tfinger.fingerID)) break;
         fingers_[e.tfinger.fingerID] = keysAt(x, y);
         break;
     }
     case SDL_EVENT_FINGER_UP:
     case SDL_EVENT_FINGER_CANCELED: {
         fingers_.erase(e.tfinger.fingerID);
+        rewFingers_.erase(e.tfinger.fingerID);
         auto t = tapping_.find(e.tfinger.fingerID);
         if (t != tapping_.end()) {
             Action a = static_cast<Action>(t->second);
@@ -178,6 +186,7 @@ void TouchControls::draw(ImDrawList* dl, bool showLR) const {
     button(start_, "START", held & KeyStart);
     button(menu_, "=", false);
     if (ffShown_) button(ff_, ">>", false);
+    if (rewShown_) button(rew_, "<<", rewinding());
 }
 
 }  // namespace pl

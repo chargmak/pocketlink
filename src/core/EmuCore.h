@@ -7,6 +7,7 @@
 #include <vector>
 
 struct mCore;
+struct mCoreRewindContext;
 
 namespace pl {
 
@@ -74,6 +75,23 @@ public:
 
     mCore* raw() { return core_; }  // for link cable / advanced features
 
+    // Rewind: the last ~30 seconds are kept; each rewindStep() goes back 2 frames.
+    void setRewindEnabled(bool on);
+    bool rewindEnabled() const { return rewindOn_; }
+    bool rewindStep();  // false when there's nothing older
+
+    // Cheats (GameShark, Action Replay, CodeBreaker, Game Genie; detected automatically).
+    // Stored per game next to the save states.
+    struct Cheat {
+        std::string name;
+        std::string code;
+        bool enabled = true;
+    };
+    std::vector<Cheat> cheats() const;
+    bool addCheat(const std::string& name, const std::string& code, std::string* error);
+    void setCheatEnabled(size_t i, bool on);
+    void removeCheat(size_t i);
+
 private:
     mCore* core_ = nullptr;
     std::vector<uint32_t> video_;
@@ -83,6 +101,13 @@ private:
     std::string title_, romPath_, savePath_;
     uint32_t crc32_ = 0;
     bool sgbBorder_ = true;
+    bool rewindOn_ = true;
+    mCoreRewindContext* rewind_ = nullptr;
+    unsigned rewindTick_ = 0;
+    std::string cheatPath_;
+    void startRewind();
+    void stopRewind();
+    void saveCheats();
 };
 
 const char* systemName(System s);

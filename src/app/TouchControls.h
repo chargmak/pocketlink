@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 
 struct ImDrawList;
 
@@ -29,7 +30,10 @@ public:
     bool visible() const { return visible_; }
     // Fast-forward makes no sense while linked (everyone runs in step): hide >>.
     void setFastForwardShown(bool v) { ffShown_ = v; }
-    void setVisible(bool v) { visible_ = v; if (!v) { fingers_.clear(); tapping_.clear(); } }
+    // << rewinds while held (hidden when rewind is off or while linked).
+    void setRewindShown(bool v) { rewShown_ = v; if (!v) rewFingers_.clear(); }
+    bool rewinding() const { return !rewFingers_.empty(); }
+    void setVisible(bool v) { visible_ = v; if (!v) { fingers_.clear(); tapping_.clear(); rewFingers_.clear(); } }
 
 private:
     struct Circle { float x, y, r; };
@@ -37,9 +41,11 @@ private:
 
     bool visible_ = false;
     bool ffShown_ = true;
+    bool rewShown_ = true;
+    std::set<SDL_FingerID> rewFingers_;
     std::map<SDL_FingerID, uint32_t> fingers_;  // keys held by each finger
     std::map<SDL_FingerID, int> tapping_;       // finger that went down on = or >> (Action)
-    Circle dpad_{}, a_{}, b_{}, l_{}, r_{}, start_{}, select_{}, menu_{}, ff_{};
+    Circle dpad_{}, a_{}, b_{}, l_{}, r_{}, start_{}, select_{}, menu_{}, ff_{}, rew_{};
 };
 
 }  // namespace pl
