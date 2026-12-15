@@ -43,8 +43,15 @@ if(WIN32)
 endif()
 
 # ---- App ----
-add_executable(pocketlink WIN32
-  src/app/main.cpp src/app/App.cpp src/app/Input.cpp src/app/Paths.cpp)
+set(PL_APP_SOURCES
+  src/app/main.cpp src/app/App.cpp src/app/Input.cpp src/app/Paths.cpp src/app/TouchControls.cpp)
+if(ANDROID)
+  # SDLActivity loads libmain.so and calls SDL_main.
+  add_library(pocketlink SHARED ${PL_APP_SOURCES})
+  set_target_properties(pocketlink PROPERTIES OUTPUT_NAME main)
+else()
+  add_executable(pocketlink WIN32 ${PL_APP_SOURCES})
+endif()
 target_link_libraries(pocketlink PRIVATE pl_core imgui SDL3::SDL3-static)
 if(MSVC)
   target_compile_options(pocketlink PRIVATE /W4 /utf-8)

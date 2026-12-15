@@ -35,6 +35,48 @@ jobs:
           name: PocketLink-windows-${{ matrix.arch }}
           path: dist/
 
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    env:
+      PL_VERSION_CODE: ${{ github.run_number }}
+      PL_VERSION_NAME: 0.1.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.12"
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.PL_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.PL_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.PL_KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/pocketlink.jks"
+            echo "PL_KEYSTORE_FILE=$RUNNER_TEMP/pocketlink.jks" >> "$GITHUB_ENV"
+            echo "PL_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "PL_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No signing key secret; APK is debug-signed and can't update a previous install."
+          fi
+      - name: Build APK
+        run: gradle -p android assembleRelease --no-daemon
+      - name: Package
+        run: |
+          mkdir dist
+          cp android/app/build/outputs/apk/release/*.apk dist/PocketLink-${PL_VERSION_NAME}.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketLink-android
+          path: dist/
+
   linux-tests:
     name: Core tests (Linux)
     runs-on: ubuntu-latest

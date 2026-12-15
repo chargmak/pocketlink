@@ -5,9 +5,11 @@
 #include <deque>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "app/Input.h"
 #include "app/Paths.h"
+#include "app/TouchControls.h"
 #include "core/EmuCore.h"
 
 namespace pl {
@@ -28,6 +30,11 @@ private:
     void saveState();
     void loadState();
     void toggleFullscreen();
+    std::string importRom(const std::string& uri);
+    void refreshLibrary();
+    void onBackground();
+    void onForeground();
+    void debugScreenshot();
     void stepEmulation();
     void pushAudio();
     void render();
@@ -47,6 +54,11 @@ private:
     AppPaths paths_;
     EmuCore core_;
     Input input_;
+    TouchControls touch_;
+    bool mobile_ = false;
+    bool pausedByBackground_ = false;
+    std::vector<std::string> library_;
+    Rect gameRect_;
 
     bool running_ = true;
     bool paused_ = false;

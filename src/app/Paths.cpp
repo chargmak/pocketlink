@@ -16,6 +16,7 @@ AppPaths AppPaths::create() {
     SDL_free(pref);
     p.saves = ensureDir(p.data + "saves");
     p.states = ensureDir(p.data + "states");
+    p.roms = ensureDir(p.data + "roms");
     p.bios = ensureDir(p.data + "bios");
     p.settings = p.data + "settings.ini";
     return p;
@@ -29,6 +30,25 @@ bool fileExists(const std::string& path) {
 std::string fileName(const std::string& path) {
     size_t pos = path.find_last_of("/\\");
     return pos == std::string::npos ? path : path.substr(pos + 1);
+}
+
+}  // namespace pl
+
+namespace pl {
+
+std::string displayName(const std::string& in) {
+    // Percent-decode (content URIs encode '/' and ':' inside the document id).
+    std::string s;
+    for (size_t i = 0; i < in.size(); ++i) {
+        if (in[i] == '%' && i + 2 < in.size()) {
+            s += static_cast<char>(std::stoi(in.substr(i + 1, 2), nullptr, 16));
+            i += 2;
+        } else {
+            s += in[i];
+        }
+    }
+    size_t pos = s.find_last_of("/\\:");
+    return pos == std::string::npos ? s : s.substr(pos + 1);
 }
 
 }  // namespace pl

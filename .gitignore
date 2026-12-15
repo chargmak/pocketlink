@@ -3,3 +3,9 @@ build*/
 *.ss[0-9]
 .vs/
 .vscode/
+android/.gradle/
+android/app/.cxx/
+android/app/build/
+android/local.properties
+*.jks
+*.keystore

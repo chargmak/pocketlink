@@ -1,0 +1,64 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Version comes from CI (PL_VERSION_CODE / PL_VERSION_NAME) so every build can
+// update the previous one in place.
+def plVersionCode = (System.getenv("PL_VERSION_CODE") ?: "1").toInteger()
+def plVersionName = System.getenv("PL_VERSION_NAME") ?: "0.1.0-dev"
+
+android {
+    namespace = "app.pocketlink"
+    compileSdk 35
+    ndkVersion = "28.2.13676358"
+
+    defaultConfig {
+        applicationId "app.pocketlink"
+        minSdk 24
+        targetSdk 35
+        versionCode plVersionCode
+        versionName plVersionName
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_PLATFORM=android-24", "-DANDROID_STL=c++_static",
+                          "-DPL_BUILD_TESTS=OFF"
+                abiFilters 'arm64-v8a', 'x86_64'
+            }
+        }
+    }
+
+    // One fixed signing key (from CI secrets) so updates install over each other.
+    def ks = System.getenv("PL_KEYSTORE_FILE")
+    signingConfigs {
+        release {
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv("PL_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("PL_KEY_ALIAS")
+                keyPassword System.getenv("PL_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig ks ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    sourceSets.main {
+        // SDL's Java glue lives in the SDL submodule.
+        java.srcDirs += ['../../external/SDL/android-project/app/src/main/java']
+    }
+    externalNativeBuild {
+        cmake {
+            path '../../CMakeLists.txt'
+            version '3.22.1+'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint { abortOnError = false }
+}

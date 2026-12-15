@@ -27,12 +27,17 @@ bool App::init(int argc, char** argv) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return false;
     }
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
+    mobile_ = true;
+    showMenu_ = false;
+#endif
     paths_ = AppPaths::create();
     pendingLock_ = SDL_CreateMutex();
     loadSettings();
 
-    window_ = SDL_CreateWindow("PocketLink", 240 * scale_, 160 * scale_ + 20,
-                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    SDL_WindowFlags wflags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (mobile_) wflags |= SDL_WINDOW_FULLSCREEN;
+    window_ = SDL_CreateWindow("PocketLink", 240 * scale_, 160 * scale_ + 20, wflags);
     if (!window_) {
         SDL_Log("SDL_CreateWindow failed: %s", SDL_GetError());
         return false;
@@ -57,14 +62,28 @@ bool App::init(int argc, char** argv) {
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
     ImGui::StyleColorsDark();
+    // Scale the UI for high-DPI screens; phones get bigger touch targets.
+    float uiScale = SDL_GetWindowDisplayScale(window_);
+    if (mobile_) uiScale = std::max(uiScale, 2.0f) * 1.2f;
+    if (uiScale > 1.01f) {
+        ImGui::GetStyle().ScaleAllSizes(uiScale);
+        ImGui::GetIO().FontGlobalScale = uiScale;
+    }
+    touch_.setVisible(mobile_ || SDL_getenv("PL_DEBUG_TOUCH"));
+    refreshLibrary();
     ImGui_ImplSDL3_InitForSDLRenderer(window_, renderer_);
     ImGui_ImplSDLRenderer3_Init(renderer_);
 
     if (argc > 1) openRom(argv[1]);
+    if (const char* sz = SDL_getenv("PL_DEBUG_SIZE")) {
+        int w = 0, h = 0;
+        if (SDL_sscanf(sz, "%dx%d", &w, &h) == 2) SDL_SetWindowSize(window_, w, h);
+    }
     return true;
 }
 
 void App::shutdown() {
+    if (core_.loaded()) core_.saveState(0);  // "resume" point for next time
     core_.unload();
     saveSettings();
     ImGui_ImplSDLRenderer3_Shutdown();
@@ -112,7 +131,24 @@ void App::run() {
 void App::handleEvent(const SDL_Event& e) {
     ImGui_ImplSDL3_ProcessEvent(&e);
     input_.handleEvent(e);
+    if (core_.loaded() && !ImGui::GetIO().WantCaptureMouse) {
+        int w, h;
+        SDL_GetWindowSize(window_, &w, &h);
+        switch (touch_.handleEvent(e, float(w), float(h))) {
+        case TouchControls::ActMenu: showMenu_ = !showMenu_; break;
+        case TouchControls::ActFastForward: fastForward_ = !fastForward_; break;
+        default: break;
+        }
+    } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        touch_.setVisible(false);
+    }
     switch (e.type) {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        onBackground();
+        break;
+    case SDL_EVENT_DID_ENTER_FOREGROUND:
+        onForeground();
+        break;
     case SDL_EVENT_QUIT:
         running_ = false;
         break;
@@ -139,7 +175,8 @@ void App::handleHotkey(const SDL_KeyboardEvent& k) {
     const bool shift = (k.mod & SDL_KMOD_SHIFT) != 0;
     const bool ctrl = (k.mod & SDL_KMOD_CTRL) != 0;
     switch (k.scancode) {
-    case SDL_SCANCODE_ESCAPE: showMenu_ = !showMenu_; break;
+    case SDL_SCANCODE_ESCAPE:
+    case SDL_SCANCODE_AC_BACK: showMenu_ = !showMenu_; break;
     case SDL_SCANCODE_F11: toggleFullscreen(); break;
     case SDL_SCANCODE_P: if (ctrl) paused_ = !paused_; break;
     case SDL_SCANCODE_R: if (ctrl) { core_.reset(); toast("Reset"); } break;
@@ -171,7 +208,12 @@ void App::toggleFullscreen() {
     SDL_SetWindowFullscreen(window_, !fs);
 }
 
-void App::openRom(const std::string& path) {
+void App::openRom(const std::string& requested) {
+    std::string path = requested;
+    if (path.rfind("content://", 0) == 0) {  // Android file picker result
+        path = importRom(requested);
+        if (path.empty()) return;
+    }
     CorePaths cp;
     cp.saveDir = paths_.saves;
     cp.stateDir = paths_.states;
@@ -201,6 +243,7 @@ void App::openRom(const std::string& path) {
     std::string title = core_.title().empty() ? fileName(path) : core_.title();
     SDL_SetWindowTitle(window_, ("PocketLink - " + title).c_str());
     toast(std::string(systemName(core_.system())) + ": " + title);
+    refreshLibrary();
     resizeWindowToScale();
 }
 
@@ -215,7 +258,7 @@ void App::stepEmulation() {
     if (now - nextFrameNs_ > frameNs * 4) nextFrameNs_ = now;
 
     const int frames = fast ? fastSpeed_ : 1;
-    core_.setKeys(input_.keys());
+    core_.setKeys(input_.keys() | touch_.keys());
     for (int i = 0; i < frames; ++i) {
         core_.runFrame();
         pushAudio();
@@ -250,23 +293,35 @@ void App::render() {
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
+    if (core_.loaded()) {
+        int ww, wh;
+        SDL_GetWindowSize(window_, &ww, &wh);
+        float top = showMenu_ ? ImGui::GetFrameHeight() : 0.0f;
+        gameRect_ = touch_.layout(float(ww), float(wh), top, float(texW_), float(texH_));
+        touch_.draw(ImGui::GetBackgroundDrawList(), core_.system() == System::GBA);
+    }
     drawUi();
     ImGui::Render();
 
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);
     if (core_.loaded() && screen_) {
-        int ww, wh;
-        SDL_GetCurrentRenderOutputSize(renderer_, &ww, &wh);
-        float scaleX = ImGui::GetIO().DisplayFramebufferScale.x;
-        float menuH = showMenu_ ? ImGui::GetFrameHeight() * scaleX : 0.0f;
-        float availH = wh - menuH;
-        float s = std::min(ww / float(texW_), availH / float(texH_));
-        if (integerScale_ && s >= 1.0f) s = std::floor(s);
-        SDL_FRect dst{(ww - texW_ * s) / 2, menuH + (availH - texH_ * s) / 2, texW_ * s, texH_ * s};
+        int pw, ph, ww, wh;
+        SDL_GetCurrentRenderOutputSize(renderer_, &pw, &ph);
+        SDL_GetWindowSize(window_, &ww, &wh);
+        const float px = ww > 0 ? float(pw) / ww : 1.0f;  // points -> pixels
+        Rect g = gameRect_;
+        float s = g.w / float(texW_);
+        if (integerScale_ && !touch_.visible() && s * px >= 1.0f) {
+            float si = std::floor(s * px) / px;  // whole device pixels per console pixel
+            float cx = g.x + g.w / 2, cy = g.y + g.h / 2;
+            g = {cx - texW_ * si / 2, cy - texH_ * si / 2, texW_ * si, texH_ * si};
+        }
+        SDL_FRect dst{g.x * px, g.y * px, g.w * px, g.h * px};
         SDL_RenderTexture(renderer_, screen_, nullptr, &dst);
     }
     ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer_);
+    debugScreenshot();
     SDL_RenderPresent(renderer_);
 }
 
@@ -297,6 +352,10 @@ void App::drawUi() {
         if (ImGui::BeginMenu("State", core_.loaded())) {
             if (ImGui::MenuItem("Save state", "F5")) saveState();
             if (ImGui::MenuItem("Load state", "F8")) loadState();
+            if (ImGui::MenuItem("Resume last session")) {
+                if (core_.loadState(0)) toast("Resumed");
+                else toast("No saved session for this game");
+            }
             ImGui::Separator();
             for (int i = 1; i <= 9; ++i) {
                 std::string label = "Slot " + std::to_string(i);
@@ -337,7 +396,18 @@ void App::drawUi() {
         ImGui::TextDisabled("Game Boy / Color / Advance");
         ImGui::Spacing();
         if (ImGui::Button("Open ROM...")) showOpenDialog();
-        ImGui::TextDisabled("or drop a ROM file on this window");
+        if (!mobile_) ImGui::TextDisabled("or drop a ROM file on this window");
+        if (!library_.empty() || !recent_.empty()) {
+            ImGui::Spacing();
+            ImGui::SeparatorText("Your games");
+            std::vector<std::string> shown;
+            for (const auto& r : recent_) shown.push_back(r);
+            for (const auto& l : library_)
+                if (std::find(shown.begin(), shown.end(), l) == shown.end()) shown.push_back(l);
+            for (const auto& r : shown) {
+                if (ImGui::Selectable(fileName(r).c_str())) requestOpen(r);
+            }
+        }
         ImGui::End();
     }
 
@@ -359,8 +429,12 @@ void App::drawUi() {
 
     if (!toast_.empty() && SDL_GetTicksNS() < toastUntil_) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 10, vp->WorkPos.y + vp->WorkSize.y - 10),
-                                ImGuiCond_Always, ImVec2(0, 1));
+        if (touch_.visible())  // bottom corners hold Start/Select: show at the top instead
+            ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + 10),
+                                    ImGuiCond_Always, ImVec2(0.5f, 0));
+        else
+            ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 10, vp->WorkPos.y + vp->WorkSize.y - 10),
+                                    ImGuiCond_Always, ImVec2(0, 1));
         ImGui::SetNextWindowBgAlpha(0.7f);
         ImGui::Begin("##toast", nullptr,
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
@@ -381,8 +455,68 @@ void App::showOpenDialog() {
         [](void* userdata, const char* const* files, int) {
             if (files && files[0]) static_cast<App*>(userdata)->requestOpen(files[0]);
         },
-        this, window_, kRomFilters, SDL_arraysize(kRomFilters),
+        // Android's picker filters by MIME type and has none for ROMs: show all files.
+        this, window_, mobile_ ? nullptr : kRomFilters, mobile_ ? 0 : SDL_arraysize(kRomFilters),
         startDir.empty() ? nullptr : startDir.c_str(), false);
+}
+
+std::string App::importRom(const std::string& uri) {
+    size_t size = 0;
+    void* data = SDL_LoadFile(uri.c_str(), &size);
+    if (!data) {
+        toast(std::string("Can't read file: ") + SDL_GetError());
+        return {};
+    }
+    std::string dest = paths_.roms + displayName(uri);
+    bool ok = SDL_SaveFile(dest.c_str(), data, size);
+    SDL_free(data);
+    if (!ok) {
+        toast(std::string("Can't import ROM: ") + SDL_GetError());
+        return {};
+    }
+    return dest;
+}
+
+void App::refreshLibrary() {
+    library_.clear();
+    int count = 0;
+    char** files = SDL_GlobDirectory(paths_.roms.c_str(), nullptr, 0, &count);
+    for (int i = 0; files && i < count; ++i) library_.push_back(paths_.roms + files[i]);
+    SDL_free(files);
+    std::sort(library_.begin(), library_.end());
+}
+
+void App::onBackground() {
+    // Phones can kill a backgrounded app at any time: pause and keep a resume point.
+    if (core_.loaded()) {
+        core_.saveState(0);
+        if (!paused_) {
+            paused_ = true;
+            pausedByBackground_ = true;
+        }
+    }
+    saveSettings();
+}
+
+void App::onForeground() {
+    if (pausedByBackground_) {
+        paused_ = false;
+        pausedByBackground_ = false;
+        nextFrameNs_ = SDL_GetTicksNS();
+    }
+}
+
+// Developer aid for checking layouts headlessly:
+//   PL_DEBUG_SHOT=out.bmp [PL_DEBUG_SIZE=1080x2340] [PL_DEBUG_TOUCH=1] pocketlink rom
+void App::debugScreenshot() {
+    static const char* out = SDL_getenv("PL_DEBUG_SHOT");
+    static int frames = 0;
+    if (!out || ++frames != 90) return;
+    if (SDL_Surface* shot = SDL_RenderReadPixels(renderer_, nullptr)) {
+        SDL_SaveBMP(shot, out);
+        SDL_DestroySurface(shot);
+    }
+    running_ = false;
 }
 
 void App::toast(std::string msg) {
@@ -391,6 +525,7 @@ void App::toast(std::string msg) {
 }
 
 void App::resizeWindowToScale() {
+    if (mobile_) return;
     if (SDL_GetWindowFlags(window_) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED)) return;
     unsigned w = core_.loaded() ? core_.width() : 240;
     unsigned h = core_.loaded() ? core_.height() : 160;
