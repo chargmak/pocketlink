@@ -158,8 +158,8 @@ size_t EmuCore::readAudio(int16_t* out, size_t maxFrames) {
     if (!core_) return 0;
     blip_t* left = core_->getAudioChannel(core_, 0);
     blip_t* right = core_->getAudioChannel(core_, 1);
-    size_t avail = static_cast<size_t>(std::min(blip_samples_avail(left), blip_samples_avail(right)));
-    size_t n = std::min(avail, maxFrames);
+    size_t avail = static_cast<size_t>((std::min)(blip_samples_avail(left), blip_samples_avail(right)));
+    size_t n = (std::min)(avail, maxFrames);
     blip_read_samples(left, out, static_cast<int>(n), 1);
     blip_read_samples(right, out + 1, static_cast<int>(n), 1);
     return n;

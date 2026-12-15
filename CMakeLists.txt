@@ -37,6 +37,10 @@ target_link_libraries(imgui PUBLIC SDL3::SDL3-static)
 add_library(pl_core STATIC src/core/EmuCore.cpp)
 target_include_directories(pl_core PUBLIC src)
 target_link_libraries(pl_core PUBLIC mgba)
+if(WIN32)
+  # mGBA headers pull in windows.h; keep its min/max macros out of C++ code.
+  target_compile_definitions(pl_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
 
 # ---- App ----
 add_executable(pocketlink WIN32
