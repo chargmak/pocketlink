@@ -11,6 +11,9 @@
 #include "app/Paths.h"
 #include "app/TouchControls.h"
 #include "core/EmuCore.h"
+#include "sync/SaveSync.h"
+
+#include <future>
 
 namespace pl {
 
@@ -35,6 +38,16 @@ private:
     void onBackground();
     void onForeground();
     void debugScreenshot();
+    // Save sync
+    CorePaths corePaths() const;
+    void syncOnLoad();
+    void applyCloudSave(const std::vector<uint8_t>& data);
+    void backupFile(const std::string& path, const std::vector<uint8_t>* contents = nullptr);
+    void startPush();
+    void pushNow();  // blocking, used on exit / background / switching games
+    void pollSync();
+    void drawSyncWindow();
+    void drawConflict();
     void stepEmulation();
     void pushAudio();
     void render();
@@ -59,6 +72,20 @@ private:
     bool pausedByBackground_ = false;
     std::vector<std::string> library_;
     Rect gameRect_;
+
+    std::unique_ptr<SaveSync> sync_;
+    std::string cloudName_;
+    std::future<SaveSync::Result> pushJob_;
+    uint64_t nextPushNs_ = 0;
+    bool showSync_ = false;
+    bool conflict_ = false;
+    std::string conflictDevice_;
+    std::string syncStatus_;
+    std::string syncError_;
+    std::string pairCode_;
+    char serverBuf_[256] = {};
+    char codeBuf_[16] = {};
+    char deviceBuf_[64] = {};
 
     bool running_ = true;
     bool paused_ = false;

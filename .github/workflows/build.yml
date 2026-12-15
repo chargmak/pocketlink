@@ -109,23 +109,36 @@ jobs:
           npx wrangler deploy
 
   linux-tests:
-    name: Core tests (Linux)
+    name: Core and sync tests (Linux)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Build
         run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev
           cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
             -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_UNIX_CONSOLE_BUILD=ON
-          cmake --build build --target core_smoke --parallel
+          cmake --build build --target core_smoke save_apply sync_test --parallel
       - name: Fetch public test ROMs
         run: |
           mkdir roms
           curl -sSfL -o roms/cpu_instrs.gb https://raw.githubusercontent.com/retrio/gb-test-roms/master/cpu_instrs/cpu_instrs.gb
           curl -sSfL -o roms/arm.gba https://raw.githubusercontent.com/jsmolka/gba-tests/master/arm/arm.gba
-      - name: Run
+          # Same ROM with a battery-backed cartridge header, to exercise saves
+          python3 tests/make_battery_rom.py roms/cpu_instrs.gb roms/battery.gb
+      - name: Core tests
         run: |
           ./build/core_smoke roms/cpu_instrs.gb 3600
           ./build/core_smoke roms/arm.gba 120
+          ./build/save_apply roms/battery.gb
+      - name: Sync end-to-end test
+        run: |
+          cd server && (npm ci || npm install) && cd ..
+          (cd server && npx wrangler dev --local --port 8787 > /tmp/wrangler.log 2>&1 &)
+          for i in $(seq 1 30); do curl -sf localhost:8787/v1/health && break; sleep 1; done
+          ./build/sync_test http://localhost:8787

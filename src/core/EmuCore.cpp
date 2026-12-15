@@ -8,6 +8,7 @@
 #include <mgba-util/vfs.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstdarg>
 #include <cstdio>
 
@@ -103,6 +104,18 @@ bool EmuCore::load(const std::string& romPath, const CorePaths& paths, std::stri
     core->getGameTitle(core, title);
     title_ = title;
     romPath_ = romPath;
+    {
+        // mGBA names the save after the ROM file: <saveDir>/<rom name without extension>.sav
+        std::string base = romPath;
+        size_t slash = base.find_last_of("/\\");
+        if (slash != std::string::npos) base = base.substr(slash + 1);
+        size_t dot = base.find_last_of('.');
+        if (dot != std::string::npos) base = base.substr(0, dot);
+        std::string dir = paths.saveDir;
+        if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += '/';
+        savePath_ = dir + base + ".sav";
+    }
+    core->checksum(core, &crc32_, mCHECKSUM_CRC32);
     core_ = core;
     setAudioRate(audioRate_);
     return true;
@@ -117,6 +130,8 @@ void EmuCore::unload() {
     system_ = System::None;
     title_.clear();
     romPath_.clear();
+    savePath_.clear();
+    crc32_ = 0;
 }
 
 void EmuCore::reset() {
@@ -163,6 +178,16 @@ size_t EmuCore::readAudio(int16_t* out, size_t maxFrames) {
     blip_read_samples(left, out, static_cast<int>(n), 1);
     blip_read_samples(right, out + 1, static_cast<int>(n), 1);
     return n;
+}
+
+std::vector<uint8_t> EmuCore::saveData() {
+    std::vector<uint8_t> out;
+    if (!core_) return out;
+    void* sram = nullptr;
+    size_t size = core_->savedataClone(core_, &sram);
+    if (sram && size) out.assign(static_cast<uint8_t*>(sram), static_cast<uint8_t*>(sram) + size);
+    std::free(sram);
+    return out;
 }
 
 bool EmuCore::saveState(int slot) {

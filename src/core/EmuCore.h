@@ -57,6 +57,12 @@ public:
     std::vector<uint8_t> saveStateToMemory();
     bool loadStateFromMemory(const std::vector<uint8_t>& data);
 
+    // Battery save contents as the game sees them right now (empty if the game has none yet).
+    std::vector<uint8_t> saveData();
+    // Where mGBA keeps this game's battery save on disk.
+    const std::string& savePath() const { return savePath_; }
+    uint32_t romCrc32() const { return crc32_; }
+
     System system() const { return system_; }
     const std::string& title() const { return title_; }
     const std::string& romPath() const { return romPath_; }
@@ -69,7 +75,8 @@ private:
     unsigned width_ = 0, height_ = 0;
     int audioRate_ = 48000;
     System system_ = System::None;
-    std::string title_, romPath_;
+    std::string title_, romPath_, savePath_;
+    uint32_t crc32_ = 0;
 };
 
 const char* systemName(System s);

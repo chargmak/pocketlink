@@ -7,7 +7,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <fstream>
+
+#include "net/Http.h"
 
 namespace pl {
 
@@ -32,6 +35,15 @@ bool App::init(int argc, char** argv) {
     showMenu_ = false;
 #endif
     paths_ = AppPaths::create();
+    net::initPlatform();
+    sync_ = std::make_unique<SaveSync>(paths_.data + "sync.json");
+    if (sync_->deviceName().empty()) {
+        std::string def = SDL_GetPlatform();
+        if (def == "Windows") def = "Windows PC";
+        sync_->setDeviceName(def);
+    }
+    SDL_strlcpy(serverBuf_, sync_->paired() ? sync_->server().c_str() : PL_SERVER_URL, sizeof(serverBuf_));
+    SDL_strlcpy(deviceBuf_, sync_->deviceName().c_str(), sizeof(deviceBuf_));
     pendingLock_ = SDL_CreateMutex();
     loadSettings();
 
@@ -84,6 +96,7 @@ bool App::init(int argc, char** argv) {
 
 void App::shutdown() {
     if (core_.loaded()) core_.saveState(0);  // "resume" point for next time
+    pushNow();
     core_.unload();
     saveSettings();
     ImGui_ImplSDLRenderer3_Shutdown();
@@ -116,6 +129,7 @@ void App::run() {
         if (!pending.empty()) openRom(pending);
 
         stepEmulation();
+        pollSync();
         render();
 
         // Sleep until the next emulated frame is due.
@@ -214,16 +228,8 @@ void App::openRom(const std::string& requested) {
         path = importRom(requested);
         if (path.empty()) return;
     }
-    CorePaths cp;
-    cp.saveDir = paths_.saves;
-    cp.stateDir = paths_.states;
-    auto bios = [&](const char* name) {
-        std::string p = paths_.bios + name;
-        return fileExists(p) ? p : std::string();
-    };
-    cp.biosGba = bios("gba_bios.bin");
-    cp.biosGb = bios("gb_bios.bin");
-    cp.biosGbc = bios("gbc_bios.bin");
+    pushNow();  // the game we are leaving
+    CorePaths cp = corePaths();
 
     std::string err;
     if (!core_.load(path, cp, &err)) {
@@ -241,6 +247,9 @@ void App::openRom(const std::string& requested) {
     saveSettings();
 
     std::string title = core_.title().empty() ? fileName(path) : core_.title();
+    cloudName_ = SaveSync::cloudName(title, core_.romCrc32());
+    conflict_ = false;
+    syncOnLoad();
     SDL_SetWindowTitle(window_, ("PocketLink - " + title).c_str());
     toast(std::string(systemName(core_.system())) + ": " + title);
     refreshLibrary();
@@ -248,7 +257,7 @@ void App::openRom(const std::string& requested) {
 }
 
 void App::stepEmulation() {
-    if (!core_.loaded() || paused_) return;
+    if (!core_.loaded() || paused_ || conflict_) return;
     uint64_t now = SDL_GetTicksNS();
     const uint64_t frameNs = static_cast<uint64_t>(kNs / core_.fps());
     const bool fast = fastForward_ || holdFast_;
@@ -335,6 +344,7 @@ void App::drawUi() {
                 }
                 ImGui::EndMenu();
             }
+            if (ImGui::MenuItem("Save sync...")) showSync_ = true;
             if (ImGui::MenuItem("Open data folder")) {
                 SDL_OpenURL(("file:///" + paths_.data).c_str());
             }
@@ -381,6 +391,7 @@ void App::drawUi() {
             if (ImGui::MenuItem("Controls & about")) showAbout_ = true;
             ImGui::EndMenu();
         }
+        if (!syncStatus_.empty()) ImGui::TextDisabled("  %s", syncStatus_.c_str());
         if (core_.loaded() && paused_) ImGui::TextDisabled("  Paused");
         else if (fastForward_ || holdFast_) ImGui::TextDisabled("  >> %dx", fastSpeed_);
         ImGui::EndMainMenuBar();
@@ -397,6 +408,7 @@ void App::drawUi() {
         ImGui::Spacing();
         if (ImGui::Button("Open ROM...")) showOpenDialog();
         if (!mobile_) ImGui::TextDisabled("or drop a ROM file on this window");
+        if (!sync_->paired() && ImGui::Button("Set up save sync...")) showSync_ = true;
         if (!library_.empty() || !recent_.empty()) {
             ImGui::Spacing();
             ImGui::SeparatorText("Your games");
@@ -410,6 +422,9 @@ void App::drawUi() {
         }
         ImGui::End();
     }
+
+    drawSyncWindow();
+    drawConflict();
 
     if (showAbout_) {
         ImGui::Begin("Controls & about", &showAbout_, ImGuiWindowFlags_AlwaysAutoResize);
@@ -490,6 +505,7 @@ void App::onBackground() {
     // Phones can kill a backgrounded app at any time: pause and keep a resume point.
     if (core_.loaded()) {
         core_.saveState(0);
+        pushNow();
         if (!paused_) {
             paused_ = true;
             pausedByBackground_ = true;
@@ -517,6 +533,205 @@ void App::debugScreenshot() {
         SDL_DestroySurface(shot);
     }
     running_ = false;
+}
+
+CorePaths App::corePaths() const {
+    CorePaths cp;
+    cp.saveDir = paths_.saves;
+    cp.stateDir = paths_.states;
+    auto bios = [&](const char* name) {
+        std::string p = paths_.bios + name;
+        return fileExists(p) ? p : std::string();
+    };
+    cp.biosGba = bios("gba_bios.bin");
+    cp.biosGb = bios("gb_bios.bin");
+    cp.biosGbc = bios("gbc_bios.bin");
+    return cp;
+}
+
+// ---------------------------------------------------------------- save sync
+
+void App::syncOnLoad() {
+    if (!sync_->paired() || !core_.loaded()) return;
+    auto r = sync_->syncOnLoad(cloudName_, core_.saveData());
+    switch (r.outcome) {
+    case SaveSync::Outcome::Downloaded:
+        applyCloudSave(r.data);
+        toast("Loaded your latest save from the cloud");
+        break;
+    case SaveSync::Outcome::Uploaded: toast("Save backed up to the cloud"); break;
+    case SaveSync::Outcome::Conflict:
+        conflict_ = true;
+        conflictDevice_ = r.otherDevice.empty() ? "another device" : r.otherDevice;
+        break;
+    case SaveSync::Outcome::Offline: toast("Offline: your save will sync later"); break;
+    case SaveSync::Outcome::Error: toast("Save sync: " + r.message); break;
+    default: break;
+    }
+    syncStatus_ = r.outcome == SaveSync::Outcome::Offline ? "Offline" : "Synced";
+    nextPushNs_ = SDL_GetTicksNS() + 120ull * kNs;
+}
+
+void App::backupFile(const std::string& path, const std::vector<uint8_t>* contents) {
+    std::string dir = paths_.saves + "backups/";
+    SDL_CreateDirectory(dir.c_str());
+    char stamp[32];
+    std::time_t t = std::time(nullptr);
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&t));
+    std::string name = fileName(path);
+    size_t dot = name.find_last_of('.');
+    std::string dest = dir + name.substr(0, dot) + "-" + stamp + (dot == std::string::npos ? "" : name.substr(dot));
+    if (contents) {
+        SDL_SaveFile(dest.c_str(), contents->data(), contents->size());
+    } else if (fileExists(path)) {
+        size_t size = 0;
+        if (void* d = SDL_LoadFile(path.c_str(), &size)) {
+            SDL_SaveFile(dest.c_str(), d, size);
+            SDL_free(d);
+        }
+    }
+}
+
+void App::applyCloudSave(const std::vector<uint8_t>& data) {
+    // mGBA has the save file open, so swap it with the game unloaded.
+    std::string rom = core_.romPath(), save = core_.savePath();
+    backupFile(save);
+    core_.unload();
+    SDL_SaveFile(save.c_str(), data.data(), data.size());
+    std::string err;
+    if (!core_.load(rom, corePaths(), &err)) toast("Reload failed: " + err);
+    core_.setAudioRate(audioRate_);
+}
+
+void App::startPush() {
+    if (!sync_->paired() || !core_.loaded() || conflict_) return;
+    if (pushJob_.valid()) return;  // one at a time
+    std::vector<uint8_t> data = core_.saveData();
+    std::string name = cloudName_;
+    pushJob_ = std::async(std::launch::async, [this, name, data] { return sync_->push(name, data); });
+}
+
+void App::pushNow() {
+    if (pushJob_.valid()) pushJob_.wait();
+    pollSync();
+    if (!sync_->paired() || !core_.loaded() || conflict_) return;
+    auto r = sync_->push(cloudName_, core_.saveData());
+    if (r.outcome == SaveSync::Outcome::Uploaded) syncStatus_ = "Synced";
+    else if (r.outcome == SaveSync::Outcome::Offline) syncStatus_ = "Offline";
+}
+
+void App::pollSync() {
+    if (core_.loaded() && sync_->paired() && SDL_GetTicksNS() > nextPushNs_) {
+        nextPushNs_ = SDL_GetTicksNS() + 120ull * kNs;  // every 2 minutes; no-op if unchanged
+        startPush();
+    }
+    if (!pushJob_.valid() || pushJob_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    auto r = pushJob_.get();
+    switch (r.outcome) {
+    case SaveSync::Outcome::Uploaded: syncStatus_ = "Synced"; break;
+    case SaveSync::Outcome::Offline: syncStatus_ = "Offline"; break;
+    case SaveSync::Outcome::Conflict:
+        conflict_ = true;
+        conflictDevice_ = r.otherDevice.empty() ? "another device" : r.otherDevice;
+        break;
+    default: break;
+    }
+}
+
+void App::drawConflict() {
+    if (!conflict_) return;
+    ImGui::OpenPopup("Which save do you want?");
+    if (ImGui::BeginPopupModal("Which save do you want?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("This game's save was changed on this device and on %s.", conflictDevice_.c_str());
+        ImGui::TextDisabled("The one you don't pick is kept as a backup in saves/backups.");
+        ImGui::Spacing();
+        if (ImGui::Button("Keep this device's save")) {
+            std::vector<uint8_t> cloud;
+            if (sync_->fetch(cloudName_, &cloud)) backupFile(core_.savePath(), &cloud);
+            auto r = sync_->resolve(cloudName_, core_.saveData(), true);
+            if (r.outcome == SaveSync::Outcome::Uploaded) {
+                conflict_ = false;
+                toast("Kept this device's save");
+            } else {
+                toast("Save sync: " + r.message);
+            }
+        }
+        ImGui::SameLine();
+        std::string other = "Use the save from " + conflictDevice_;
+        if (ImGui::Button(other.c_str())) {
+            auto r = sync_->resolve(cloudName_, core_.saveData(), false);
+            if (r.outcome == SaveSync::Outcome::Downloaded) {
+                conflict_ = false;
+                applyCloudSave(r.data);
+                toast("Loaded the save from " + conflictDevice_);
+            } else {
+                toast("Save sync: " + r.message);
+            }
+        }
+        if (!conflict_) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
+void App::drawSyncWindow() {
+    if (!showSync_) return;
+    ImGui::SetNextWindowSize(ImVec2(420 * ImGui::GetIO().FontGlobalScale, 0), ImGuiCond_Appearing);
+    if (!ImGui::Begin("Save sync", &showSync_)) {
+        ImGui::End();
+        return;
+    }
+    ImGui::TextWrapped("Your battery saves follow you to every device paired with your save account.");
+    ImGui::Spacing();
+    if (ImGui::InputText("This device", deviceBuf_, sizeof(deviceBuf_))) sync_->setDeviceName(deviceBuf_);
+
+    if (!sync_->paired()) {
+        ImGui::InputText("Server", serverBuf_, sizeof(serverBuf_));
+        ImGui::SeparatorText("First device");
+        if (ImGui::Button("Create my save account")) {
+            syncError_.clear();
+            if (sync_->createAccount(serverBuf_, &syncError_)) {
+                toast("Save sync is on");
+                syncOnLoad();
+            }
+        }
+        ImGui::SeparatorText("Add this device to an existing account");
+        ImGui::TextDisabled("On a paired device: File > Save sync > Pair another device");
+        ImGui::SetNextItemWidth(120 * ImGui::GetIO().FontGlobalScale);
+        ImGui::InputText("Code", codeBuf_, sizeof(codeBuf_), ImGuiInputTextFlags_CharsUppercase);
+        ImGui::SameLine();
+        if (ImGui::Button("Join")) {
+            syncError_.clear();
+            if (sync_->joinWithCode(serverBuf_, codeBuf_, &syncError_)) {
+                codeBuf_[0] = 0;
+                toast("This device is now paired");
+                syncOnLoad();
+            }
+        }
+    } else {
+        ImGui::Text("Status: %s", syncStatus_.empty() ? "On" : syncStatus_.c_str());
+        ImGui::TextDisabled("Server: %s", sync_->server().c_str());
+        ImGui::SeparatorText("Pair another device");
+        if (ImGui::Button("Get a pairing code")) {
+            syncError_.clear();
+            pairCode_ = sync_->makePairingCode(&syncError_);
+        }
+        if (!pairCode_.empty()) {
+            ImGui::SameLine();
+            ImGui::Text("Code: %s  (valid 10 minutes)", pairCode_.c_str());
+        }
+        ImGui::SeparatorText("This device");
+        if (core_.loaded() && ImGui::Button("Sync this game now")) {
+            pushNow();
+            if (!conflict_) syncOnLoad();
+        }
+        if (ImGui::Button("Stop syncing on this device")) {
+            sync_->unpair();
+            syncStatus_.clear();
+            toast("Save sync turned off on this device");
+        }
+    }
+    if (!syncError_.empty()) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", syncError_.c_str());
+    ImGui::End();
 }
 
 void App::toast(std::string msg) {
