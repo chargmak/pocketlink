@@ -70,7 +70,9 @@ private:
     bool linkBusy() const;  // connecting, in the lobby or sending files
     bool hasScreen() const { return core_.loaded() || linkPlaying(); }
     void openLinkPage();
-    void linkStart(bool host);
+    enum class LinkHow { HostOnline, HostWifi, Join };
+    void linkStart(LinkHow how);
+    void pollNearby();  // games hosted on this Wi-Fi, refreshed while the link page is open
     void pollLink();
     void stepLink();
     void writeLinkSave(bool backup);
@@ -202,6 +204,9 @@ private:
     bool showLink_ = false;
     bool linkConfirmLeave_ = false;
     char linkCode_[8] = {};
+    std::vector<LinkSession::NearbyGame> nearby_;
+    std::future<std::vector<LinkSession::NearbyGame>> nearbyFut_;
+    uint64_t nearbyNextNs_ = 0;
     char playerName_[25] = {};
     std::string linkRomPath_, linkSavePath_, linkEnded_;
     std::vector<uint8_t> linkLastSave_;

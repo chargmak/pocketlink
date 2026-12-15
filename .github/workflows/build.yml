@@ -187,6 +187,9 @@ jobs:
           ./build/link_session_test http://localhost:8787 roms/link.gb
           ./build/link_session_test http://localhost:8787 tests/link_gba.gba 2
           ./build/link_session_test http://localhost:8787 tests/link_gba.gba 4
+          # Same Wi-Fi: the host runs the room itself; the others find it by code
+          PL_DEBUG_LAN_ADDR=127.0.0.1 ./build/link_session_test http://localhost:8787 tests/link_gba.gba 2 lan
+          PL_DEBUG_LAN_ADDR=127.0.0.1 ./build/link_session_test http://localhost:8787 tests/link_gba.gba 4 lan
           (cd server && BASE=http://localhost:8787 node --test test/link.test.js)
 
       - name: Update client test

@@ -37,6 +37,8 @@
   <key>LSSupportsOpeningDocumentsInPlace</key><true/>
   <!-- Controllers can move around the menus. -->
   <key>GCSupportsControllerUserInteraction</key><true/>
+  <!-- Same Wi-Fi play: friends' phones connect straight to this one. -->
+  <key>NSLocalNetworkUsageDescription</key><string>PocketLink connects to friends on the same Wi-Fi when you play together.</string>
   <key>LSApplicationQueriesSchemes</key><array><string>sidestore</string></array>
   <key>CFBundleIcons</key>
   <dict>

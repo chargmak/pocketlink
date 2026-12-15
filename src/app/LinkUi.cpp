@@ -5,6 +5,8 @@
 #include "app/App.h"
 
 #include <algorithm>
+#include <chrono>
+#include <future>
 
 #include <imgui.h>
 
@@ -38,7 +40,7 @@ void App::openLinkPage() {
     showMenu_ = mobile_ ? false : showMenu_;
 }
 
-void App::linkStart(bool host) {
+void App::linkStart(LinkHow how) {
     if (!core_.loaded()) return;
     size_t size = 0;
     void* rom = SDL_LoadFile(core_.romPath().c_str(), &size);
@@ -62,8 +64,26 @@ void App::linkStart(bool host) {
     saveSettings();
     std::string server = serverUrl();
     if (const char* dbg = SDL_getenv("PL_DEBUG_LINK_SERVER")) server = dbg;  // local test server
-    if (host) link_.host(server, playerName_, updater::currentBuild(), std::move(g));
+    nearby_.clear();
+    if (how == LinkHow::HostOnline) link_.host(server, playerName_, updater::currentBuild(), std::move(g));
+    else if (how == LinkHow::HostWifi) link_.hostLan(server, playerName_, updater::currentBuild(), std::move(g));
     else link_.join(server, linkCode_, playerName_, updater::currentBuild(), std::move(g));
+}
+
+void App::pollNearby() {
+    if (nearbyFut_.valid() &&
+        nearbyFut_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        nearby_ = nearbyFut_.get();
+    }
+    const auto st = link_.state();
+    const bool looking = showLink_ && core_.loaded() && (st == LinkSession::State::Idle || st == LinkSession::State::Ended);
+    if (!looking || nearbyFut_.valid()) return;
+    const uint64_t now = SDL_GetTicksNS();
+    if (now < nearbyNextNs_) return;
+    nearbyNextNs_ = now + 4 * kNs;
+    std::string server = serverUrl();
+    if (const char* dbg = SDL_getenv("PL_DEBUG_LINK_SERVER")) server = dbg;
+    nearbyFut_ = std::async(std::launch::async, [server] { return LinkSession::nearby(server, nullptr); });
 }
 
 void App::cancelLink() {
@@ -259,10 +279,31 @@ void App::drawLinkPage() {
             if (handheld_) textField("Your name", "##name", playerName_, sizeof(playerName_));
             else ImGui::InputText(mobile_ ? "##name" : "Your name", playerName_, sizeof(playerName_));
             ImGui::Spacing();
-            if (button("Host a game")) {
-                linkStart(true);
-            }
+            // Words for this kind of device: a PC may well be on a cable, not Wi-Fi.
+            const char* here = mobile_ ? "this Wi-Fi" : "this network";
+            if (button("Host a game")) linkStart(LinkHow::HostOnline);
+            if (!mobile_) ImGui::SameLine();
+            if (button(mobile_ ? "Host on this Wi-Fi" : "Host on this network")) linkStart(LinkHow::HostWifi);
+            ImGui::TextDisabled("Everyone together at home? Hosting on %s is faster.", here);
             ImGui::Spacing();
+
+            pollNearby();
+            if (!nearby_.empty()) {
+                ImGui::SeparatorText(mobile_ ? "Games on this Wi-Fi" : "Games on this network");
+                const bool gba = core_.system() == System::GBA;
+                for (const auto& n : nearby_) {
+                    std::string label = "Join " + n.name + (n.title.empty() ? "" : " (" + n.title + ")") + "##" + n.code;
+                    const bool fits = n.gba == gba;  // GBA links with GBA, Game Boy with Game Boy Color
+                    ImGui::BeginDisabled(!fits);
+                    if (button(label.c_str())) {
+                        SDL_strlcpy(linkCode_, n.code.c_str(), sizeof(linkCode_));
+                        linkStart(LinkHow::Join);
+                    }
+                    ImGui::EndDisabled();
+                    if (!fits) ImGui::TextDisabled(gba ? "  That's a Game Boy game." : "  That's a GBA game.");
+                }
+                ImGui::Spacing();
+            }
             ImGui::SeparatorText("Join a friend");
             if (mobile_) ImGui::TextUnformatted("Code from the host");
             ImGui::SetNextItemWidth(mobile_ ? -1.0f : 120 * ImGui::GetIO().FontGlobalScale);
@@ -276,7 +317,7 @@ void App::drawLinkPage() {
             }
             if (!mobile_) ImGui::SameLine();
             ImGui::BeginDisabled(std::string(linkCode_).size() != 6);
-            if (button("Join")) linkStart(false);
+            if (button("Join")) linkStart(LinkHow::Join);
             ImGui::EndDisabled();
             ImGui::Spacing();
             ImGui::TextDisabled(core_.system() == System::GBA
@@ -289,7 +330,18 @@ void App::drawLinkPage() {
         ImGui::TextUnformatted("Connecting...");
         if (button("Cancel")) showLink_ = false;
     } else if (state == LinkSession::State::Lobby) {
-        if (link_.isHost()) {
+        if (link_.isHost() && link_.lan()) {
+            ImGui::TextWrapped(mobile_ ? "Friends on this Wi-Fi will see your game under Games on this Wi-Fi. "
+                                         "They can also type this code:"
+                                       : "Friends on this network will see your game in their Link window. "
+                                         "They can also type this code:");
+            ImGui::SetWindowFontScale(2.2f);
+            ImGui::TextUnformatted(link_.code().c_str());
+            ImGui::SetWindowFontScale(1.0f);
+#if defined(_WIN32)
+            ImGui::TextDisabled("If Windows asks, allow PocketLink on private networks so friends can connect.");
+#endif
+        } else if (link_.isHost()) {
             ImGui::TextUnformatted("Send this code to your friends:");
             ImGui::SetWindowFontScale(2.2f);
             ImGui::TextUnformatted(link_.code().c_str());
@@ -300,7 +352,8 @@ void App::drawLinkPage() {
                 toast("Code copied");
             }
         } else {
-            ImGui::Text("Joined %s", link_.code().c_str());
+            ImGui::Text(link_.lan() ? "Joined %s on this %s" : "Joined %s", link_.code().c_str(),
+                        mobile_ ? "Wi-Fi" : "network");
         }
         ImGui::SeparatorText("Players");
         for (const auto& p : link_.peers()) {
@@ -328,7 +381,8 @@ void App::drawLinkPage() {
         ImGui::ProgressBar(link_.transferProgress(), ImVec2(mobile_ ? -1.0f : 300 * ImGui::GetIO().FontGlobalScale, 0));
         if (button("Cancel")) showLink_ = false;
     } else if (state == LinkSession::State::Playing) {
-        ImGui::Text("Linked: session %s", link_.code().c_str());
+        ImGui::Text(link_.lan() ? "Linked on this %s: session %s" : "Linked: session %s",
+                    link_.lan() ? (mobile_ ? "Wi-Fi" : "network") : link_.code().c_str(), link_.code().c_str());
         if (button("Leave session")) {
             linkEnded_.clear();
             finishLink();

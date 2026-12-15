@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "link/LinkEngine.h"
+#include "net/LanRoom.h"
 #include "net/WebSocket.h"
 
 namespace pl {
@@ -62,7 +63,18 @@ public:
     void host(const std::string& server, const std::string& name, int build, LinkGame game);
     void join(const std::string& server, const std::string& code, const std::string& name, int build,
               LinkGame game);
+    // Same Wi-Fi: this device runs the room itself (see net/LanRoom.h). The
+    // server only lists it, so friends on the Wi-Fi find it by code or by name.
+    void hostLan(const std::string& server, const std::string& name, int build, LinkGame game);
     void leave();
+    bool lan() const { return lan_; }  // the session runs over the local network
+
+    // Games hosted on the same network as this device (blocking; call off the main thread).
+    struct NearbyGame {
+        std::string code, name, title;
+        bool gba = false;
+    };
+    static std::vector<NearbyGame> nearby(const std::string& server, bool* ok);
 
     // Call once per frame in every state: handles the network.
     void update();
@@ -94,8 +106,10 @@ public:
     std::vector<uint8_t> localSave();
 
 private:
+    enum class Mode { HostOnline, HostLan, Join };
     void connectAsync(const std::string& server, const std::string& code, const std::string& name,
-                      int build, bool create);
+                      int build, Mode mode);
+    void lanNotice(const char* method);  // tells the server about our Wi-Fi room (POST) or that it's gone
     void sendBin(uint8_t target, uint8_t type, const std::vector<uint8_t>& payload);
     void sendTextMsg(const std::string& text);
     void senderLoop();
@@ -108,6 +122,10 @@ private:
     void end(const std::string& why);
 
     std::atomic<State> state_{State::Idle};
+    std::atomic<bool> lan_{false};
+    std::unique_ptr<net::LanRoom> lanRoom_;
+    std::string server_, lanAddr_;
+    uint64_t nextLanNoticeNs_ = 0;
     std::unique_ptr<net::WebSocket> ws_;
     std::thread connectThread_;
     std::mutex connectMu_;

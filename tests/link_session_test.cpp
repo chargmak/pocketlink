@@ -1,7 +1,9 @@
 // End-to-end online link test: N app instances in one process join a room on
 // a running PocketLink server (e.g. `wrangler dev`), swap games and saves,
 // and play the link test ROM over the relay.
-//   link_session_test <server> <link.gb | link_gba.gba> [players]
+//   link_session_test <server> <link.gb | link_gba.gba> [players] [lan]
+// With "lan" the host runs the room on this machine (same Wi-Fi play) and the
+// others find it through the server by code and connect to it directly.
 // Player 2 gets a copy of the ROM with one padding byte changed, so the ROM
 // transfer path is exercised too.
 #include "core/EmuCore.h"
@@ -28,6 +30,7 @@ int main(int argc, char** argv) {
     if (argc < 3) return fail("usage: link_session_test <server> <rom> [players]");
     const std::string server = argv[1];
     const int n = argc > 3 ? std::atoi(argv[3]) : 2;
+    const bool lan = argc > 4 && std::string(argv[4]) == "lan";
     std::ifstream f(argv[2], std::ios::binary);
     std::vector<uint8_t> rom((std::istreambuf_iterator<char>(f)), {});
     if (rom.empty()) return fail("can't read ROM");
@@ -45,7 +48,8 @@ int main(int argc, char** argv) {
         if (i == 0) g.save.assign(1000, 0xAB);  // a save that must arrive intact
         return g;
     };
-    s[0]->host(server, "Host", 7, gameFor(0));
+    if (lan) s[0]->hostLan(server, "Host", 7, gameFor(0));
+    else s[0]->host(server, "Host", 7, gameFor(0));
 
     auto pump = [&](auto done, int seconds, const char* what) -> bool {
         auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
@@ -76,7 +80,22 @@ int main(int argc, char** argv) {
     if (!pump([&] { return s[0]->state() == LinkSession::State::Lobby; }, 15, "host connect")) return fail("host");
     std::printf("room code: %s\n", s[0]->code().c_str());
     for (int i = 1; i < n; ++i) s[i]->join(server, s[0]->code(), "Player" + std::to_string(i + 1), 7, gameFor(i));
-    if (!pump([&] { return s[0]->canStart(nullptr); }, 15, "everyone in the lobby")) return fail("lobby");
+    if (!pump([&] {
+            if (!s[0]->canStart(nullptr)) return false;
+            for (auto& x : s) if (x->state() != LinkSession::State::Lobby) return false;
+            return s[0]->peers().size() == static_cast<size_t>(n);
+        }, 15, "everyone in the lobby"))
+        return fail("lobby");
+    for (auto& x : s)
+        if (x->lan() != lan) return fail("player " + std::to_string(x->mySlot()) + " is on the wrong network path");
+    if (lan) {
+        bool ok = false;
+        auto games = LinkSession::nearby(server, &ok);
+        bool listed = false;
+        for (auto& g : games) listed |= g.code == s[0]->code();
+        if (!ok || !listed) return fail("the Wi-Fi game isn't listed as nearby");
+        std::printf("listed nearby: %zu game(s)\n", games.size());
+    }
     for (auto& p : s[0]->peers()) {
         std::printf("  slot %d %-8s %s ping %d ms\n", p.slot, p.name.c_str(), p.title.c_str(), p.pingMs);
     }

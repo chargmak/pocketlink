@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 
 #include <nlohmann/json.hpp>
@@ -85,7 +86,59 @@ LinkSession::~LinkSession() { leave(); }
 void LinkSession::host(const std::string& server, const std::string& name, int build, LinkGame game) {
     leave();
     game_ = std::move(game);
-    connectAsync(server, "", name, build, true);
+    connectAsync(server, "", name, build, Mode::HostOnline);
+}
+
+void LinkSession::hostLan(const std::string& server, const std::string& name, int build, LinkGame game) {
+    leave();
+    game_ = std::move(game);
+    connectAsync(server, "", name, build, Mode::HostLan);
+}
+
+namespace {
+constexpr int kLanPort = 47611;
+std::string trimServer(std::string s) {
+    while (!s.empty() && s.back() == '/') s.pop_back();
+    return s;
+}
+}  // namespace
+
+void LinkSession::lanNotice(const char* method) {
+    if (!lan_ || !isHost() || code_.empty() || !lanRoom_) return;
+    net::Request req;
+    req.method = method;
+    req.url = trimServer(server_) + "/v1/link/rooms/" + code_ + "/lan";
+    req.timeoutSeconds = 10;
+    if (std::string(method) == "POST") {
+        nlohmann::json j = {{"addr", lanAddr_}, {"port", lanRoom_->port()}, {"name", peers_.count(0) ? peers_[0].name : "Player"},
+                            {"title", game_.title}, {"gba", game_.gba}};
+        std::string b = j.dump();
+        req.body.assign(b.begin(), b.end());
+        req.headers["content-type"] = "application/json";
+    }
+    std::thread([req] { net::send(req); }).detach();  // best effort; the room works without it
+}
+
+std::vector<LinkSession::NearbyGame> LinkSession::nearby(const std::string& server, bool* ok) {
+    std::vector<NearbyGame> out;
+    net::Request req;
+    req.url = trimServer(server) + "/v1/link/nearby";
+    req.timeoutSeconds = 10;
+    net::Response r = net::send(req);
+    if (ok) *ok = r.ok();
+    if (!r.ok()) return out;
+    try {
+        for (const auto& g : nlohmann::json::parse(r.text()).value("games", nlohmann::json::array())) {
+            NearbyGame n;
+            n.code = g.value("code", "");
+            n.name = g.value("name", "Player");
+            n.title = g.value("title", "");
+            n.gba = g.value("gba", false);
+            if (n.code.size() == 6) out.push_back(n);
+        }
+    } catch (...) {
+    }
+    return out;
 }
 
 void LinkSession::join(const std::string& server, const std::string& code, const std::string& name,
@@ -96,23 +149,80 @@ void LinkSession::join(const std::string& server, const std::string& code, const
     for (char ch : code) {
         if (std::isalnum(static_cast<unsigned char>(ch))) c += static_cast<char>(std::toupper(ch));
     }
-    connectAsync(server, c, name, build, false);
+    connectAsync(server, c, name, build, Mode::Join);
 }
 
 void LinkSession::connectAsync(const std::string& server, const std::string& code, const std::string& name,
-                               int build, bool create) {
+                               int build, Mode mode) {
     state_ = State::Connecting;
     error_.clear();
     code_ = code;
+    server_ = server;
     connectDone_ = false;
     ws_ = net::WebSocket::create();
     net::WebSocket* ws = ws_.get();
-    connectThread_ = std::thread([this, ws, server, code, name, build, create] {
-        std::string err, roomCode = code;
-        if (create) {
+    std::string lanUrl;  // set when the room is on this device or on the local network
+    if (mode == Mode::HostLan) {
+        lan_ = true;
+        lanAddr_ = net::lanAddress();
+        if (const char* dbg = std::getenv("PL_DEBUG_LAN_ADDR")) lanAddr_ = dbg;  // local server tests
+        lanRoom_ = std::make_unique<net::LanRoom>();
+        std::string err;
+        if (lanAddr_.empty()) {
+            connectDone_ = true;
+            connectError_ = "This device isn't on a Wi-Fi network. Connect to Wi-Fi and try again.";
+            connectThread_ = std::thread([] {});
+            return;
+        }
+        if (!lanRoom_->start(kLanPort, &err)) {
+            connectDone_ = true;
+            connectError_ = err;
+            connectThread_ = std::thread([] {});
+            return;
+        }
+        lanUrl = "ws://127.0.0.1:" + std::to_string(lanRoom_->port());
+    }
+    const bool create = mode != Mode::Join;
+    const std::string addr = lanAddr_;
+    const int port = lanRoom_ ? lanRoom_->port() : 0;
+    const std::string title = game_.title;
+    const bool gba = game_.gba;
+    connectThread_ = std::thread([this, ws, server, code, name, build, create, lanUrl, addr, port, title, gba] {
+        std::string err, roomCode = code, url = lanUrl;
+        if (!create && roomCode.size() == 6) {
+            // A same-Wi-Fi room? Then the server knows the host's address on the local network.
+            net::Request req;
+            req.url = server + "/v1/link/rooms/" + roomCode + "/lan";
+            req.timeoutSeconds = 10;
+            net::Response r = net::send(req);
+            if (r.status == 0) err = "Can't reach the server. Check your internet connection.";
+            if (r.ok()) {
+                try {
+                    auto j = nlohmann::json::parse(r.text());
+                    std::string a = j.value("addr", "");
+                    int p = j.value("port", 0);
+                    if (!net::canReach(a, p, 2500)) {
+                        err = "This game is hosted on a Wi-Fi network this device can't reach. Join from the "
+                              "same Wi-Fi as the host, or ask them to host online instead.";
+                    } else {
+                        url = "ws://" + a + ":" + std::to_string(p);
+                        lan_ = true;
+                    }
+                } catch (...) {
+                    err = "The server sent an unexpected reply.";
+                }
+            }
+        }
+        if (err.empty() && create) {
             net::Request req;
             req.method = "POST";
             req.url = server + "/v1/link/rooms";
+            if (!lanUrl.empty()) {
+                std::string b = nlohmann::json{{"lan", {{"addr", addr}, {"port", port}, {"name", name},
+                                                        {"title", title}, {"gba", gba}}}}.dump();
+                req.body.assign(b.begin(), b.end());
+                req.headers["content-type"] = "application/json";
+            }
             net::Response r = net::send(req);
             if (!r.ok()) {
                 err = r.status == 0 ? "Can't reach the server. Check your internet connection."
@@ -127,9 +237,10 @@ void LinkSession::connectAsync(const std::string& server, const std::string& cod
         }
         if (err.empty() && roomCode.size() != 6) err = "Codes have 6 letters and numbers.";
         if (err.empty()) {
-            std::string url = wsUrl(server) + "/v1/link/rooms/" + roomCode + "/ws?name=" + net::urlEncode(name) +
-                              "&build=" + std::to_string(build);
+            url = (url.empty() ? wsUrl(server) + "/v1/link/rooms/" + roomCode : url) +
+                  "/ws?name=" + net::urlEncode(name) + "&build=" + std::to_string(build);
             if (!ws->connect(url, &err) && err.empty()) err = "Couldn't connect.";
+            if (!err.empty() && !lanUrl.empty()) err = "Couldn't start the game on this device: " + err;
         }
         std::lock_guard<std::mutex> l(connectMu_);
         connectError_ = err;
@@ -140,9 +251,15 @@ void LinkSession::connectAsync(const std::string& server, const std::string& cod
 
 void LinkSession::leave() {
     if (connectThread_.joinable()) connectThread_.join();
+    if (state_ == State::Lobby) lanNotice("DELETE");
     stopSender();
     if (ws_) ws_->close();
     ws_.reset();
+    if (lanRoom_) lanRoom_->stop();
+    lanRoom_.reset();
+    lan_ = false;
+    lanAddr_.clear();
+    nextLanNoticeNs_ = 0;
     engine_.stop();
     state_ = State::Idle;
     peers_.clear();
@@ -282,6 +399,16 @@ void LinkSession::update() {
         std::string e = ws_->error();
         end(e.empty() || e == "connection lost" ? "The connection was lost." : e);
         return;
+    }
+
+    // A same-Wi-Fi host keeps its room listed while people can still join.
+    if (state_ == State::Lobby && lan_ && isHost()) {
+        uint64_t now = nowNs();
+        if (nextLanNoticeNs_ == 0) nextLanNoticeNs_ = now + 30000000000ull;  // the room was just listed
+        if (now >= nextLanNoticeNs_) {
+            nextLanNoticeNs_ = now + 30000000000ull;
+            lanNotice("POST");
+        }
     }
 
     // Everyone measures the round trip to everyone: the host picks the button
@@ -487,6 +614,7 @@ void LinkSession::start() {
     }
 
     sendTextMsg("{\"type\":\"lock\"}");
+    lanNotice("DELETE");  // no longer open to join
     Writer w;
     w.u64(static_cast<uint64_t>(epochMs_));
     w.u8(static_cast<uint8_t>(delay_));

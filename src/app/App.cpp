@@ -185,10 +185,11 @@ bool App::init(int argc, char** argv) {
             osk_.shift = p == "keyboard" || !playerName_[0];
             osk_.focusFirst = true;
         }
-        if (p == "link-host") linkStart(true);
+        if (p == "link-host") linkStart(LinkHow::HostOnline);
+        if (p == "link-host-wifi") linkStart(LinkHow::HostWifi);
         if (p == "link-join" && SDL_getenv("PL_DEBUG_CODE")) {
             SDL_strlcpy(linkCode_, SDL_getenv("PL_DEBUG_CODE"), sizeof(linkCode_));
-            linkStart(false);
+            linkStart(LinkHow::Join);
         }
     }
     if (const char* sz = SDL_getenv("PL_DEBUG_SIZE")) {

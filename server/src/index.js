@@ -19,6 +19,13 @@
 // Link cable relay (public; the room code is the secret)
 //   POST /v1/link/rooms                 -> { code }               new room, open for 30 minutes
 //   GET  /v1/link/rooms/:code/ws?name=&build=  (WebSocket)        join; first to join hosts
+//   Same Wi-Fi rooms run on the host's device; the server only lists them:
+//   POST /v1/link/rooms {lan:{addr,port,name,title,gba}} -> { code }  (also lists it, below)
+//   POST /v1/link/rooms/:code/lan {addr,port,name,title,gba}  keep it listed (every 30 s)
+//   DELETE /v1/link/rooms/:code/lan                            stop listing it (game started)
+//   GET  /v1/link/rooms/:code/lan       -> { addr, port }       404 = an online room
+//   GET  /v1/link/nearby                -> { games: [{code,name,title,gba}] } hosted from the
+//                                          caller's network (same public IPv4, or IPv6 /64)
 //   Binary messages: client sends [target slot or 255 = everyone] + payload,
 //   and receives [sender slot] + payload. The room sends JSON text messages
 //   {type:"welcome"|"players"|"error"} and players can send {type:"lock"} (host only).
@@ -65,6 +72,9 @@ async function route(req, env) {
   if (logm && m === "GET") return getLog(logm[1].toUpperCase(), env);
 
   if (p === "/v1/link/rooms" && m === "POST") return createRoom(req, env);
+  if (p === "/v1/link/nearby" && m === "GET") return listNearby(req, env);
+  const lanm = p.match(/^\/v1\/link\/rooms\/([A-Za-z0-9]{6})\/lan$/);
+  if (lanm) return lanRoom(req, lanm[1].toUpperCase(), env);
   const lm = p.match(/^\/v1\/link\/rooms\/([A-Za-z0-9]{6})\/ws$/);
   if (lm) {
     const code = lm[1].toUpperCase();
@@ -314,13 +324,107 @@ async function rateLimit(req, env, kind, max) {
 
 async function createRoom(req, env) {
   await rateLimit(req, env, "room", 30);
+  let lan = null;
+  if ((req.headers.get("content-type") || "").includes("json")) {
+    const body = await req.json().catch(() => ({}));
+    if (body && body.lan) lan = checkLan(body.lan, req);
+  }
   for (let i = 0; i < 5; ++i) {
     const code = randomCode();
     const stub = env.ROOMS.get(env.ROOMS.idFromName(code));
-    const r = await stub.fetch("https://room/init", { method: "POST" });
-    if (r.ok) return json({ code });
+    const r = await stub.fetch("https://room/init", { method: "POST", body: JSON.stringify({ lan }) });
+    if (r.ok) {
+      if (lan) await nearbyStub(lan.net, env).fetch("https://nearby/put", { method: "POST", body: JSON.stringify({ code, ...lan }) });
+      return json({ code });
+    }
   }
   throw new HttpError(503, "try again");
+}
+
+// ---------- same Wi-Fi rooms ----------
+
+const NEARBY_TTL = 90 * 1000;  // hosts refresh every 30 s
+
+// Devices behind one home router share a public IPv4 address; with IPv6 they share the /64 prefix.
+function networkOf(req) {
+  const ip = req.headers.get("cf-connecting-ip") || "local";
+  if (!ip.includes(":")) return ip;
+  const parts = ip.split("::")[0].split(":");
+  return parts.slice(0, 4).join(":") + "::/64";
+}
+
+function checkLan(l, req) {
+  const addr = String(l.addr || "");
+  const port = parseInt(l.port, 10);
+  // Only private addresses: this is a pointer into someone's home network, nothing else.
+  const devLoopback = /^(local|127\.|::1)/.test(networkOf(req)) && /^127\.0\.0\.1$/.test(addr);  // wrangler dev tests
+  if (!devLoopback && !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)\d{1,3}\.\d{1,3}(\.\d{1,3})?$/.test(addr) ||
+      !(port > 0 && port < 65536)) {
+    throw new HttpError(400, "bad LAN address");
+  }
+  return { addr, port, name: String(l.name || "Player").slice(0, 24), title: String(l.title || "").slice(0, 60),
+           gba: !!l.gba, net: networkOf(req) };
+}
+
+function nearbyStub(net, env) {
+  return env.NEARBY.get(env.NEARBY.idFromName(net));
+}
+
+async function lanRoom(req, code, env) {
+  const room = env.ROOMS.get(env.ROOMS.idFromName(code));
+  if (req.method === "GET") {
+    const r = await room.fetch("https://room/lan");
+    if (!r.ok) throw new HttpError(404, "not a Wi-Fi room");
+    const lan = await r.json();
+    return json({ addr: lan.addr, port: lan.port });
+  }
+  // Only the room's own network can refresh or remove its listing.
+  const r = await room.fetch("https://room/lan");
+  if (!r.ok) throw new HttpError(404, "not a Wi-Fi room");
+  const lan = await r.json();
+  if (lan.net !== networkOf(req)) throw new HttpError(403, "not your room");
+  if (req.method === "DELETE") {
+    await nearbyStub(lan.net, env).fetch("https://nearby/delete", { method: "POST", body: JSON.stringify({ code }) });
+    return json({ ok: true });
+  }
+  if (req.method === "POST") {
+    const body = await req.json().catch(() => ({}));
+    const fresh = checkLan({ ...lan, ...body }, req);
+    await room.fetch("https://room/lan", { method: "PUT", body: JSON.stringify(fresh) });
+    await nearbyStub(lan.net, env).fetch("https://nearby/put", { method: "POST", body: JSON.stringify({ code, ...fresh }) });
+    return json({ ok: true });
+  }
+  throw new HttpError(405, "method not allowed");
+}
+
+async function listNearby(req, env) {
+  const r = await nearbyStub(networkOf(req), env).fetch("https://nearby/list");
+  return json({ games: await r.json() });
+}
+
+// The same Wi-Fi games hosted from one network (one object per public address).
+export class LinkNearby {
+  constructor(state) {
+    this.state = state;
+  }
+
+  async fetch(req) {
+    const url = new URL(req.url);
+    const now = Date.now();
+    const games = (await this.state.storage.get("games")) || {};
+    for (const [code, g] of Object.entries(games)) if (g.expires < now) delete games[code];
+    if (url.pathname === "/list") {
+      return json(Object.entries(games).map(([code, g]) => ({ code, name: g.name, title: g.title, gba: g.gba })));
+    }
+    const body = await req.json();
+    if (url.pathname === "/put") {
+      games[body.code] = { name: body.name, title: body.title, gba: body.gba, expires: now + NEARBY_TTL };
+    } else if (url.pathname === "/delete") {
+      delete games[body.code];
+    }
+    await this.state.storage.put("games", games);
+    return json({ ok: true });
+  }
 }
 
 const ROOM_TTL = 30 * 60 * 1000;
@@ -335,9 +439,19 @@ export class LinkRoom {
 
   async fetch(req) {
     const url = new URL(req.url);
+    if (url.pathname === "/lan") {
+      const lan = await this.state.storage.get("lan");
+      if (req.method === "PUT" && lan) {
+        await this.state.storage.put("lan", await req.json());
+        await this.state.storage.setAlarm(Date.now() + ROOM_TTL);
+        return new Response("ok");
+      }
+      return lan ? json(lan) : new Response("no", { status: 404 });
+    }
     if (url.pathname === "/init") {
       if (await this.state.storage.get("created")) return new Response("taken", { status: 409 });
-      await this.state.storage.put({ created: Date.now(), locked: false });
+      const init = await req.json().catch(() => ({}));
+      await this.state.storage.put({ created: Date.now(), locked: false, lan: (init && init.lan) || null });
       await this.state.storage.setAlarm(Date.now() + ROOM_TTL);
       return new Response("ok");
     }

@@ -17,9 +17,18 @@ id = "86402b5554ca4b16a74ebd5cff9bb5d8"
 name = "ROOMS"
 class_name = "LinkRoom"
 
+# Same Wi-Fi games, one Durable Object per home network (public address).
+[[durable_objects.bindings]]
+name = "NEARBY"
+class_name = "LinkNearby"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["LinkRoom"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["LinkNearby"]
 
 # The download website (site/). Files there are served first; any other path
 # (API, updates, downloads) goes to src/index.js.

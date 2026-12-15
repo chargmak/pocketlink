@@ -99,7 +99,7 @@ target_include_directories(monocypher PUBLIC external/monocypher)
 # Public half of the key CI signs the update list with (private half: GitHub secret
 # PL_UPDATE_SIGNING_KEY). Empty = accept the unsigned list (local dev builds).
 set(PL_UPDATE_PUBKEY "11b0b387a2592486c570473803654bdd9645b6825c1baefb41b873900f0918fa" CACHE STRING "Ed25519 public key (hex) for update lists")
-add_library(pl_sync STATIC src/net/Http.cpp src/net/WebSocket.cpp src/sync/Sha256.cpp src/sync/SaveSync.cpp src/update/Updater.cpp)
+add_library(pl_sync STATIC src/net/Http.cpp src/net/WebSocket.cpp src/net/LanRoom.cpp src/sync/Sha256.cpp src/sync/SaveSync.cpp src/update/Updater.cpp)
 target_link_libraries(pl_sync PRIVATE monocypher)
 if(NOT ANDROID)
   # ---- mbedTLS (our own TLS for the link relay, and HTTPS where there's no system client) ----
