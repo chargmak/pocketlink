@@ -357,7 +357,8 @@ function checkLan(l, req) {
   const addr = String(l.addr || "");
   const port = parseInt(l.port, 10);
   // Only private addresses: this is a pointer into someone's home network, nothing else.
-  const devLoopback = /^(local|127\.|::1)/.test(networkOf(req)) && /^127\.0\.0\.1$/.test(addr);  // wrangler dev tests
+  // Tests against `wrangler dev` use this machine's own address.
+  const devLoopback = ["localhost", "127.0.0.1"].includes(new URL(req.url).hostname) && addr === "127.0.0.1";
   if (!devLoopback && !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)\d{1,3}\.\d{1,3}(\.\d{1,3})?$/.test(addr) ||
       !(port > 0 && port < 65536)) {
     throw new HttpError(400, "bad LAN address");
