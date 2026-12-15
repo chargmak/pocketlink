@@ -7,6 +7,10 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
+# mGBA 0.10.x declares cmake_minimum_required(3.1); CMake 4 refuses that
+# without an explicit policy floor.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+
 # ---- mGBA core (static library only, no frontends or optional deps) ----
 set(LIBMGBA_ONLY ON CACHE BOOL "" FORCE)
 set(M_CORE_GB ON CACHE BOOL "" FORCE)
