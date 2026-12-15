@@ -170,7 +170,8 @@ elseif(IOS)
   configure_file(ios/Info.plist.in ${CMAKE_CURRENT_BINARY_DIR}/Info.plist @ONLY)
   set_target_properties(pocketlink PROPERTIES
     MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_BINARY_DIR}/Info.plist
-    XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO)
+    XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED NO
+    XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")
   target_compile_definitions(pocketlink PRIVATE PL_IOS)
   target_compile_options(pocketlink PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
   target_link_libraries(pocketlink PRIVATE "-framework UIKit" "-framework UniformTypeIdentifiers" "-framework Foundation")

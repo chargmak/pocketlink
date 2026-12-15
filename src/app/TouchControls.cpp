@@ -16,6 +16,13 @@ bool inside(float x, float y, float cx, float cy, float r) {
 }
 }  // namespace
 
+void TouchControls::shift(float dx, float dy) {
+    for (Circle* c : {&dpad_, &a_, &b_, &l_, &r_, &start_, &select_, &menu_, &ff_, &rew_}) {
+        c->x += dx;
+        c->y += dy;
+    }
+}
+
 Rect TouchControls::layout(float W, float H, float top, float gw, float gh) {
     Rect game;
     const float u = std::min(W, H);  // base unit: the short side

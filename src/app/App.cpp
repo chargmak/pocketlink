@@ -534,13 +534,25 @@ void App::render() {
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
+    // Phones: keep the game, buttons and pages inside the safe area (clear of
+    // the notch or camera cutout, the rounded corners and the home bar).
+    SDL_Rect safe{0, 0, 0, 0};
+    SDL_GetWindowSize(window_, &safe.w, &safe.h);
+    SDL_Rect sa;
+    if (mobile_ && !handheld_ && SDL_GetWindowSafeArea(window_, &sa) && sa.w > 0 && sa.h > 0) {
+        safe = sa;
+        ImGuiViewport* vp = ImGui::GetMainViewport();
+        vp->WorkPos = ImVec2(vp->Pos.x + safe.x, vp->Pos.y + safe.y);
+        vp->WorkSize = ImVec2(float(safe.w), float(safe.h));
+    }
     if (hasScreen()) {
-        int ww, wh;
-        SDL_GetWindowSize(window_, &ww, &wh);
         float top = (showMenu_ && !mobile_) ? ImGui::GetFrameHeight() : 0.0f;
         touch_.setFastForwardShown(!linked);
         touch_.setRewindShown(!linked && core_.rewindEnabled());
-        gameRect_ = touch_.layout(float(ww), float(wh), top, float(texW_), float(texH_));
+        gameRect_ = touch_.layout(float(safe.w), float(safe.h), top, float(texW_), float(texH_));
+        gameRect_.x += safe.x;
+        gameRect_.y += safe.y;
+        touch_.shift(float(safe.x), float(safe.y));
         touch_.draw(ImGui::GetBackgroundDrawList(), linked ? texW_ == 240 : core_.system() == System::GBA);
     }
     drawUi();

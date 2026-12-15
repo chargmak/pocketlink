@@ -21,6 +21,9 @@ public:
     // Recompute the layout for the window size and the console's aspect ratio.
     // Returns where the game screen should go.
     Rect layout(float winW, float winH, float topInset, float gameW, float gameH);
+    // Moves the controls laid out above by (dx, dy): the phone's safe area
+    // (notch, rounded corners, home bar) needn't start at the window's corner.
+    void shift(float dx, float dy);
 
     // Returns a one-shot action (menu / fast-forward toggle) if a touch hit one.
     Action handleEvent(const SDL_Event& e, float winW, float winH);
