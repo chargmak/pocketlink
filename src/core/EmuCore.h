@@ -42,6 +42,8 @@ public:
     // Super Game Boy border around SGB-enhanced games (e.g. Pokemon Red/Blue/Yellow).
     void setSgbBorder(bool on);
     bool sgbBorder() const { return sgbBorder_; }
+    // Hardware being emulated, e.g. "Super Game Boy" (for Help > About).
+    std::string modelName() const;
     void runFrame();
     void setKeys(uint32_t keys);
 

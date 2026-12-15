@@ -467,6 +467,7 @@ void App::drawUi() {
         ImGui::TextWrapped("Optional BIOS files go in: %s (gba_bios.bin, gb_bios.bin, gbc_bios.bin)",
                            paths_.bios.c_str());
         ImGui::TextDisabled("PocketLink %s", updater::currentVersion());
+        if (core_.loaded()) ImGui::TextDisabled("Running as: %s", core_.modelName().c_str());
         ImGui::TextDisabled("Emulation core: mGBA (MPL-2.0) by endrift and contributors");
         ImGui::End();
     }

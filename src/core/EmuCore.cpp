@@ -6,6 +6,7 @@
 #include <mgba/core/log.h>
 #include <mgba/core/serialize.h>
 #include <mgba-util/vfs.h>
+#include <mgba/internal/gb/gb.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -136,6 +137,18 @@ void EmuCore::unload() {
     romPath_.clear();
     savePath_.clear();
     crc32_ = 0;
+}
+
+std::string EmuCore::modelName() const {
+    if (!core_) return "";
+    if (core_->platform(core_) != mPLATFORM_GB) return "Game Boy Advance";
+    switch (static_cast<const GB*>(core_->board)->model) {
+    case GB_MODEL_SGB: case GB_MODEL_SGB2: return "Super Game Boy";
+    case GB_MODEL_CGB: return "Game Boy Color";
+    case GB_MODEL_AGB: return "Game Boy Color (on GBA)";
+    case GB_MODEL_SCGB: return "Game Boy Color (SGB)";
+    default: return "Game Boy";
+    }
 }
 
 void EmuCore::setSgbBorder(bool on) {
