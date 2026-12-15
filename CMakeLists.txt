@@ -15,6 +15,12 @@ endif()
 # without an explicit policy floor.
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 
+# Windows: build Microsoft's C/C++ runtime into the exe (/MT), so it runs on a
+# fresh PC without the Visual C++ Redistributable. CMP0091 makes subprojects
+# with old cmake_minimum_required (mGBA) follow the same setting.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 # ---- mGBA core (static library only, no frontends or optional deps) ----
 set(LIBMGBA_ONLY ON CACHE BOOL "" FORCE)
 set(M_CORE_GB ON CACHE BOOL "" FORCE)
