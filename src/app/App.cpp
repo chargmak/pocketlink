@@ -388,6 +388,11 @@ void App::drawUi() {
                 }
             }
             ImGui::MenuItem("Integer scaling", nullptr, &integerScale_);
+            bool border = core_.sgbBorder();
+            if (ImGui::MenuItem("Super Game Boy border", nullptr, &border)) {
+                core_.setSgbBorder(border);
+                saveSettings();
+            }
             if (!mobile_) {  // phones always run fullscreen
                 bool fs = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
                 if (ImGui::MenuItem("Fullscreen", "F11", fs)) toggleFullscreen();
@@ -864,6 +869,7 @@ void App::loadSettings() {
         std::string k = line.substr(0, eq), v = line.substr(eq + 1);
         if (k == "scale") scale_ = std::clamp(std::atoi(v.c_str()), 1, 6);
         else if (k == "integerScale") integerScale_ = v == "1";
+        else if (k == "sgbBorder") core_.setSgbBorder(v == "1");
         else if (k == "fastSpeed") fastSpeed_ = std::clamp(std::atoi(v.c_str()), 2, 10);
         else if (k == "recent" && recent_.size() < kMaxRecent) recent_.push_back(v);
     }
@@ -873,6 +879,7 @@ void App::saveSettings() {
     std::ofstream out(paths_.settings, std::ios::trunc);
     out << "scale=" << scale_ << "\n";
     out << "integerScale=" << (integerScale_ ? 1 : 0) << "\n";
+    out << "sgbBorder=" << (core_.sgbBorder() ? 1 : 0) << "\n";
     out << "fastSpeed=" << fastSpeed_ << "\n";
     for (const auto& r : recent_) out << "recent=" << r << "\n";
 }

@@ -61,6 +61,7 @@ bool EmuCore::load(const std::string& romPath, const CorePaths& paths, std::stri
     // mGBA's own frontends set this in their config file; without it the
     // core's master volume stays 0 and every game is silent.
     mCoreConfigSetDefaultIntValue(&core->config, "volume", 0x100);
+    mCoreConfigSetDefaultIntValue(&core->config, "sgb.borders", sgbBorder_ ? 1 : 0);
     bool anyBios = false;
     auto setBios = [&](const char* key, const std::string& path) {
         if (!path.empty()) {
@@ -135,6 +136,13 @@ void EmuCore::unload() {
     romPath_.clear();
     savePath_.clear();
     crc32_ = 0;
+}
+
+void EmuCore::setSgbBorder(bool on) {
+    sgbBorder_ = on;
+    if (!core_) return;
+    mCoreConfigSetDefaultIntValue(&core_->config, "sgb.borders", on ? 1 : 0);
+    core_->reloadConfigOption(core_, "sgb.borders", &core_->config);
 }
 
 void EmuCore::reset() {

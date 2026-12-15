@@ -39,6 +39,9 @@ public:
     bool loaded() const { return core_ != nullptr; }
 
     void reset();
+    // Super Game Boy border around SGB-enhanced games (e.g. Pokemon Red/Blue/Yellow).
+    void setSgbBorder(bool on);
+    bool sgbBorder() const { return sgbBorder_; }
     void runFrame();
     void setKeys(uint32_t keys);
 
@@ -77,6 +80,7 @@ private:
     System system_ = System::None;
     std::string title_, romPath_, savePath_;
     uint32_t crc32_ = 0;
+    bool sgbBorder_ = true;
 };
 
 const char* systemName(System s);
