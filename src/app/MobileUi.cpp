@@ -151,6 +151,7 @@ void App::drawMobileMenu() {
     if (bigButton("Link with friends")) openLinkPage();
     if (core_.system() == System::GB && bigButton("Display")) showDisplay_ = true;
     if (bigButton(sync_->paired() ? "Save sync: on" : "Set up save sync")) showSync_ = true;
+    if (bigButton("Import a save file")) showImportSaveDialog();
     if (update_ && bigButton(("Update to " + update_->version).c_str())) showUpdate_ = true;
     if (bigButton("Restart game", 0.5f)) { core_.reset(); showMenu_ = false; }
     ImGui::SameLine();

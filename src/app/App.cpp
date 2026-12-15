@@ -97,6 +97,7 @@ bool App::init(int argc, char** argv) {
     ImGui_ImplSDLRenderer3_Init(renderer_);
 
     if (argc > 1) openRom(argv[1]);
+    if (const char* imp = SDL_getenv("PL_DEBUG_IMPORT")) importSave(imp);
     if (const char* page = SDL_getenv("PL_DEBUG_PAGE")) {  // e.g. menu, sync, display, help
         std::string p = page;
         showMenu_ = p == "menu";
@@ -135,6 +136,12 @@ void App::shutdown() {
     SDL_Quit();
 }
 
+void App::requestImportSave(const std::string& path) {
+    SDL_LockMutex(pendingLock_);
+    pendingImport_ = path;
+    SDL_UnlockMutex(pendingLock_);
+}
+
 void App::requestOpen(const std::string& path) {
     SDL_LockMutex(pendingLock_);
     pendingOpen_ = path;
@@ -150,8 +157,11 @@ void App::run() {
         std::string pending;
         SDL_LockMutex(pendingLock_);
         pending.swap(pendingOpen_);
+        std::string importPath;
+        importPath.swap(pendingImport_);
         SDL_UnlockMutex(pendingLock_);
         if (!pending.empty()) openRom(pending);
+        if (!importPath.empty()) importSave(importPath);
 
         pollLink();
         stepEmulation();
@@ -405,6 +415,7 @@ void App::drawUi() {
                 }
                 ImGui::EndMenu();
             }
+            if (ImGui::MenuItem("Import save file...", nullptr, false, core_.loaded())) showImportSaveDialog();
             if (ImGui::MenuItem("Save sync...")) showSync_ = true;
             // Phones: the app's folder isn't reachable by the user, and apps aren't quit from a menu.
             if (!mobile_) {
@@ -587,6 +598,50 @@ void App::showOpenDialog() {
         // Android's picker filters by MIME type and has none for ROMs: show all files.
         this, window_, mobile_ ? nullptr : kRomFilters, mobile_ ? 0 : SDL_arraysize(kRomFilters),
         startDir.empty() ? nullptr : startDir.c_str(), false);
+}
+
+void App::showImportSaveDialog() {
+    static const SDL_DialogFileFilter kSaveFilters[] = {
+        {"Save files", "sav;srm;sa1;fla;eep;sram"},
+        {"All files", "*"},
+    };
+    SDL_ShowOpenFileDialog(
+        [](void* userdata, const char* const* files, int) {
+            if (files && files[0]) static_cast<App*>(userdata)->requestImportSave(files[0]);
+        },
+        // Android's picker has no MIME type for saves: show all files.
+        this, window_, mobile_ ? nullptr : kSaveFilters, mobile_ ? 0 : SDL_arraysize(kSaveFilters), nullptr, false);
+}
+
+// Replaces the open game's save with a file from another emulator or device
+// (.sav from mGBA, VBA, other phones; .srm from RetroArch: all the same raw data).
+void App::importSave(const std::string& path) {
+    if (!core_.loaded()) {
+        toast("Open the game first, then import its save");
+        return;
+    }
+    if (linkPlaying()) return;
+    size_t size = 0;
+    void* raw = SDL_LoadFile(path.c_str(), &size);  // also reads Android content:// files
+    if (!raw) {
+        toast(std::string("Can't read that file: ") + SDL_GetError());
+        return;
+    }
+    std::vector<uint8_t> data(static_cast<uint8_t*>(raw), static_cast<uint8_t*>(raw) + size);
+    SDL_free(raw);
+    // Game Boy / GBA saves are 512 bytes to 128 KB (plus a small clock footer).
+    if (data.size() < 256 || data.size() > 256 * 1024) {
+        toast("That doesn't look like a Game Boy or GBA save file");
+        return;
+    }
+    pushNow();
+    applyCloudSave(data);  // keeps a backup of the old save, then reloads the game
+    if (audio_) SDL_ClearAudioStream(audio_);
+    paused_ = false;
+    showMenu_ = false;
+    nextFrameNs_ = SDL_GetTicksNS();
+    nextPushNs_ = 0;  // send it to the cloud soon, so other devices get it too
+    toast("Save imported. The game restarted with it (your old save was backed up).");
 }
 
 std::string App::importRom(const std::string& uri) {

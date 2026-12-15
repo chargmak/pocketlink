@@ -27,6 +27,7 @@ public:
 
     // Called from the file dialog callback (may be another thread).
     void requestOpen(const std::string& path);
+    void requestImportSave(const std::string& path);
 
 private:
     void handleEvent(const SDL_Event& e);
@@ -83,6 +84,8 @@ private:
     void render();
     void drawUi();
     void showOpenDialog();
+    void showImportSaveDialog();
+    void importSave(const std::string& path);
     void toast(std::string msg);
     void loadSettings();
     void saveSettings();
@@ -160,6 +163,7 @@ private:
 
     SDL_Mutex* pendingLock_ = nullptr;
     std::string pendingOpen_;
+    std::string pendingImport_;
 };
 
 }  // namespace pl
