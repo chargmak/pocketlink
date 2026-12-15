@@ -81,8 +81,16 @@ endif()
 
 # ---- Networking + save sync (shared by all platforms) ----
 set(PL_SERVER_URL "https://pocketlink.stamatasdim.workers.dev" CACHE STRING "Default sync/update server, e.g. https://pocketlink.example.workers.dev")
-set(PL_VERSION "0.0.0-dev" CACHE STRING "App version shown to users (CI: 0.1.<run number>)")
-set(PL_BUILD "0" CACHE STRING "Build number used to compare updates (CI: run number)")
+set(_pl_ver "0.0.0-dev")
+set(_pl_build "0")
+if(DEFINED ENV{PL_VERSION_NAME})  # Android CI passes the version this way
+  set(_pl_ver "$ENV{PL_VERSION_NAME}")
+endif()
+if(DEFINED ENV{PL_VERSION_CODE})
+  set(_pl_build "$ENV{PL_VERSION_CODE}")
+endif()
+set(PL_VERSION "${_pl_ver}" CACHE STRING "App version shown to users (CI: 0.1.<run number>)")
+set(PL_BUILD "${_pl_build}" CACHE STRING "Build number used to compare updates (CI: run number)")
 add_library(monocypher STATIC external/monocypher/monocypher.c external/monocypher/monocypher-ed25519.c)
 target_include_directories(monocypher PUBLIC external/monocypher)
 # Public half of the key CI signs the update list with (private half: GitHub secret

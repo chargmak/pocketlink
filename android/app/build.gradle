@@ -22,8 +22,10 @@ android {
         externalNativeBuild {
             cmake {
                 arguments "-DANDROID_PLATFORM=android-24", "-DANDROID_STL=c++_static",
-                          "-DPL_BUILD_TESTS=OFF",
-                          "-DPL_VERSION=${plVersionName}", "-DPL_BUILD=${plBuild}"
+                          "-DPL_BUILD_TESTS=OFF"
+                // The version reaches CMake through PL_VERSION_NAME / PL_VERSION_CODE in the
+                // environment, so these arguments (and Gradle's build folder name, which is a
+                // hash of them) stay the same from build to build and ccache can reuse work.
                 abiFilters 'arm64-v8a', 'x86_64'
             }
         }
