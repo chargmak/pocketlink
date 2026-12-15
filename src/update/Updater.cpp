@@ -46,6 +46,8 @@ const char* platformKey() {
     return "android";
 #elif defined(PL_BRICK)
     return "trimui-brick";
+#elif defined(__APPLE__) && defined(PL_IOS)
+    return "ios";
 #else
     return "";
 #endif

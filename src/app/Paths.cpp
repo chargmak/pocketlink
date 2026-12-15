@@ -18,6 +18,11 @@ AppPaths AppPaths::create() {
         if (!d.empty() && d.back() != '/' && d.back() != '\\') d += '/';
         SDL_CreateDirectory(d.c_str());
         p.data = d;
+    } else if (const char* docs = SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS); docs && SDL_strcmp(SDL_GetPlatform(), "iOS") == 0) {
+        // iPhone: Documents shows up in the Files app, so players can add
+        // games and copy saves there.
+        p.data = docs;
+        if (!p.data.empty() && p.data.back() != '/') p.data += '/';
     } else {
         char* pref = SDL_GetPrefPath("PocketLink", "PocketLink");
         p.data = pref ? pref : "./";

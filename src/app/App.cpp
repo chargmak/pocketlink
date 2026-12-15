@@ -17,6 +17,9 @@
 #endif
 
 #include "net/Http.h"
+#if defined(SDL_PLATFORM_IOS)
+#include "app/IosBridge.h"
+#endif
 #include "net/WebSocket.h"
 
 namespace pl {
@@ -404,7 +407,13 @@ void App::toggleFullscreen() {
 
 void App::openRom(const std::string& requested) {
     std::string path = requested;
-    if (path.rfind("content://", 0) == 0) {  // Android file picker result
+#if defined(SDL_PLATFORM_IOS)
+    // The Files picker hands us a temporary copy: keep the game in our ROM folder.
+    const bool picked = path.rfind(paths_.roms, 0) != 0 && path.find("/tmp/") != std::string::npos;
+#else
+    const bool picked = path.rfind("content://", 0) == 0;  // Android file picker result
+#endif
+    if (picked) {
         path = importRom(requested);
         if (path.empty()) return;
     }
@@ -797,6 +806,11 @@ void App::drawUi() {
 }
 
 void App::showOpenDialog() {
+#if defined(SDL_PLATFORM_IOS)
+    // iPhone: SDL has no file dialog there; use the Files picker.
+    ios::pickFile([](void* userdata, const char* path) { static_cast<App*>(userdata)->requestOpen(path); }, this);
+    return;
+#endif
     std::string startDir;
     if (!recent_.empty()) {
         const std::string& r = recent_.front();
@@ -813,6 +827,11 @@ void App::showOpenDialog() {
 }
 
 void App::showImportSaveDialog() {
+#if defined(SDL_PLATFORM_IOS)
+    ios::pickFile([](void* userdata, const char* path) { static_cast<App*>(userdata)->requestImportSave(path); },
+                  this);
+    return;
+#endif
     static const SDL_DialogFileFilter kSaveFilters[] = {
         {"Save files", "sav;srm;sa1;fla;eep;sram"},
         {"All files", "*"},
@@ -1284,8 +1303,17 @@ void App::drawUpdateWindow() {
         ImGui::Text("Downloading %.1f MB...", update_->size / 1048576.0);
     } else {
         if (!updateError_.empty()) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", updateError_.c_str());
+#if !defined(SDL_PLATFORM_IOS)
         ImGui::TextDisabled("Your game is saved first. Everyone you link with needs the same version.");
+#endif
+#if defined(SDL_PLATFORM_IOS)
+        // iPhone apps can't replace themselves: SideStore installs the update.
+        ImGui::TextWrapped("Open SideStore and update PocketLink there.");
+        if (bigButton("Open SideStore")) ios::openSideStore();
+        if (false) {
+#else
         if (mobile_ ? bigButton("Install now") : ImGui::Button("Install now")) {
+#endif
             updateError_.clear();
 #if defined(_WIN32)
             updateFile_ = paths_.data + "update.exe";

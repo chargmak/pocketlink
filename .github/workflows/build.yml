@@ -267,6 +267,33 @@ jobs:
           name: PocketLink-brick
           path: out/
 
+  ios:
+    name: iPhone
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build (unsigned; SideStore signs it on the phone)
+        run: |
+          cmake -S . -B build -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DPL_BUILD_TESTS=OFF -DPL_CA_BUNDLE=/etc/ssl/cert.pem \
+            -DPL_VERSION=0.1.${{ github.run_number }} -DPL_BUILD=${{ github.run_number }}
+          cmake --build build --config Release --target pocketlink -- -quiet \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+      - name: Package .ipa
+        run: |
+          APP=$(find build -name "pocketlink.app" -type d -path "*iphoneos*" | head -1)
+          echo "$APP"; ls -la "$APP"
+          plutil -p "$APP/Info.plist" | head -20
+          mkdir -p ipa/Payload && cp -R "$APP" ipa/Payload/PocketLink.app
+          (cd ipa && zip -qry ../PocketLink.ipa Payload)
+          mkdir out && mv PocketLink.ipa out/ && ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketLink-ios
+          path: out/
+
   # Publishes this build as the latest version: the apps read
   # <server>/updates/manifest.json and offer the update in one tap.
   publish:
