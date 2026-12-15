@@ -114,6 +114,7 @@ private:
     bool integerScale_ = true;
     bool showMenu_ = true;
     bool showAbout_ = false;
+    bool askRestart_ = false;
     int stateSlot_ = 1;
     unsigned texW_ = 0, texH_ = 0;
 

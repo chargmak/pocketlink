@@ -392,6 +392,20 @@ void App::drawUi() {
                 }
                 ImGui::MenuItem("Integer scaling", nullptr, &integerScale_);
             }
+            if (ImGui::BeginMenu("Game Boy colours")) {
+                static const char* names[] = {"Super Game Boy (with border)", "Game Boy Color",
+                                              "Original (grey)"};
+                for (int i = 0; i < 3; ++i) {
+                    auto c = static_cast<GbColors>(i);
+                    if (ImGui::MenuItem(names[i], nullptr, core_.gbColors() == c) && core_.gbColors() != c) {
+                        core_.setGbColors(c);
+                        saveSettings();
+                        if (core_.loaded() && core_.system() == System::GB) askRestart_ = true;
+                    }
+                }
+                ImGui::TextDisabled("For original Game Boy games");
+                ImGui::EndMenu();
+            }
             bool border = core_.sgbBorder();
             if (ImGui::MenuItem("Super Game Boy border", nullptr, &border)) {
                 core_.setSgbBorder(border);
@@ -447,6 +461,23 @@ void App::drawUi() {
     drawSyncWindow();
     drawConflict();
     drawUpdateWindow();
+
+    if (askRestart_) {
+        ImGui::OpenPopup("Restart game?");
+        askRestart_ = false;
+    }
+    if (ImGui::BeginPopupModal("Restart game?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("The new colours need the game to restart.");
+        ImGui::TextDisabled("Progress since your last in-game save will be lost.");
+        if (ImGui::Button("Restart now")) {
+            std::string rom = core_.romPath();
+            ImGui::CloseCurrentPopup();
+            requestOpen(rom);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Later")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
 
     if (showAbout_) {
         ImGui::Begin("Controls & about", &showAbout_, ImGuiWindowFlags_AlwaysAutoResize);
@@ -881,6 +912,7 @@ void App::loadSettings() {
         if (k == "scale") scale_ = std::clamp(std::atoi(v.c_str()), 1, 6);
         else if (k == "integerScale") integerScale_ = v == "1";
         else if (k == "sgbBorder") core_.setSgbBorder(v == "1");
+        else if (k == "gbColors") core_.setGbColors(static_cast<GbColors>(std::clamp(std::atoi(v.c_str()), 0, 2)));
         else if (k == "fastSpeed") fastSpeed_ = std::clamp(std::atoi(v.c_str()), 2, 10);
         else if (k == "recent" && recent_.size() < kMaxRecent) recent_.push_back(v);
     }
@@ -891,6 +923,7 @@ void App::saveSettings() {
     out << "scale=" << scale_ << "\n";
     out << "integerScale=" << (integerScale_ ? 1 : 0) << "\n";
     out << "sgbBorder=" << (core_.sgbBorder() ? 1 : 0) << "\n";
+    out << "gbColors=" << static_cast<int>(core_.gbColors()) << "\n";
     out << "fastSpeed=" << fastSpeed_ << "\n";
     for (const auto& r : recent_) out << "recent=" << r << "\n";
 }
