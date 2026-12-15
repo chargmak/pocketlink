@@ -7,16 +7,12 @@
 #include <random>
 #include <thread>
 
-#if defined(_WIN32)
-#include <windows.h>
-#include <winhttp.h>
-#elif defined(__ANDROID__)
+#if defined(__ANDROID__)
 #include <SDL3/SDL.h>
 #include <jni.h>
 #else
-#include <netdb.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include <algorithm>
+#include "net/Stream.h"
 #endif
 
 namespace pl::net {
@@ -54,140 +50,7 @@ private:
 
 }  // namespace
 
-#if defined(_WIN32)
-// ------------------------------------------------------------------ WinHTTP
-static std::wstring widen(const std::string& s) {
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-    std::wstring w(n > 0 ? n - 1 : 0, L'\0');
-    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
-    return w;
-}
-
-class WinWebSocket : public WebSocket {
-public:
-    ~WinWebSocket() override { close(); }
-
-    bool connect(const std::string& url, std::string* error) override {
-        auto fail = [&](const char* what) {
-            if (error) *error = std::string(what) + " (error " + std::to_string(GetLastError()) + ")";
-            close();
-            return false;
-        };
-        std::string u = url;
-        if (u.rfind("wss://", 0) == 0) u = "https://" + u.substr(6);
-        else if (u.rfind("ws://", 0) == 0) u = "http://" + u.substr(5);
-        std::wstring wurl = widen(u);
-        URL_COMPONENTS uc{};
-        uc.dwStructSize = sizeof(uc);
-        wchar_t host[256], path[2048];
-        uc.lpszHostName = host;
-        uc.dwHostNameLength = 256;
-        uc.lpszUrlPath = path;
-        uc.dwUrlPathLength = 2048;
-        wchar_t extra[2048];
-        uc.lpszExtraInfo = extra;
-        uc.dwExtraInfoLength = 2048;
-        if (!WinHttpCrackUrl(wurl.c_str(), 0, 0, &uc)) return fail("bad address");
-        std::wstring fullPath = std::wstring(path, uc.dwUrlPathLength) + std::wstring(extra, uc.dwExtraInfoLength);
-
-        session_ = WinHttpOpen(L"PocketLink/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                               WINHTTP_NO_PROXY_BYPASS, 0);
-        if (!session_) return fail("can't start networking");
-        WinHttpSetTimeouts(session_, 10000, 10000, 10000, 0);
-        conn_ = WinHttpConnect(session_, std::wstring(host, uc.dwHostNameLength).c_str(), uc.nPort, 0);
-        if (!conn_) return fail("can't reach the server");
-        HINTERNET req = WinHttpOpenRequest(conn_, L"GET", fullPath.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                           WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                           uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
-        if (!req) return fail("can't reach the server");
-        WinHttpSetOption(req, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0);
-        if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, nullptr, 0, 0, 0) ||
-            !WinHttpReceiveResponse(req, nullptr)) {
-            WinHttpCloseHandle(req);
-            return fail("can't reach the server");
-        }
-        DWORD status = 0, len = sizeof(status);
-        WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &len,
-                            nullptr);
-        if (status != 101) {
-            WinHttpCloseHandle(req);
-            if (error) *error = "server refused the connection (" + std::to_string(status) + ")";
-            close();
-            return false;
-        }
-        ws_ = WinHttpWebSocketCompleteUpgrade(req, 0);
-        WinHttpCloseHandle(req);
-        if (!ws_) return fail("connection upgrade failed");
-        open_ = true;
-        reader_ = std::thread([this] { readLoop(); });
-        return true;
-    }
-
-    bool send(const void* data, size_t size, bool binary) override {
-        if (!open_) return false;
-        std::lock_guard<std::mutex> l(sendMu_);
-        DWORD r = WinHttpWebSocketSend(ws_,
-                                       binary ? WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE
-                                              : WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
-                                       const_cast<void*>(data), static_cast<DWORD>(size));
-        if (r != NO_ERROR) {
-            inbox_.setError("connection lost");
-            open_ = false;
-            return false;
-        }
-        return true;
-    }
-
-    bool poll(Message* out) override { return inbox_.pop(out); }
-    bool isOpen() const override { return open_; }
-    std::string error() const override { return inbox_.error(); }
-
-    void close() override {
-        if (ws_) {
-            if (open_) WinHttpWebSocketClose(ws_, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
-            open_ = false;
-            WinHttpCloseHandle(ws_);  // unblocks the reader
-        }
-        if (reader_.joinable()) reader_.join();
-        ws_ = nullptr;
-        if (conn_) WinHttpCloseHandle(conn_);
-        if (session_) WinHttpCloseHandle(session_);
-        conn_ = session_ = nullptr;
-    }
-
-private:
-    void readLoop() {
-        std::vector<uint8_t> msg;
-        std::vector<uint8_t> buf(64 * 1024);
-        while (open_) {
-            DWORD got = 0;
-            WINHTTP_WEB_SOCKET_BUFFER_TYPE type;
-            DWORD r = WinHttpWebSocketReceive(ws_, buf.data(), static_cast<DWORD>(buf.size()), &got, &type);
-            if (r != NO_ERROR || type == WINHTTP_WEB_SOCKET_CLOSE_BUFFER_TYPE) {
-                inbox_.setError(r == NO_ERROR ? "the room closed" : "connection lost");
-                open_ = false;
-                break;
-            }
-            msg.insert(msg.end(), buf.begin(), buf.begin() + got);
-            if (type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE ||
-                type == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE) {
-                inbox_.push({type == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE, std::move(msg)});
-                msg.clear();
-            }
-        }
-    }
-
-    HINTERNET session_ = nullptr, conn_ = nullptr, ws_ = nullptr;
-    std::atomic<bool> open_{false};
-    std::thread reader_;
-    std::mutex sendMu_;
-    Inbox inbox_;
-};
-
-std::unique_ptr<WebSocket> WebSocket::create() { return std::make_unique<WinWebSocket>(); }
-void initWebSocketPlatform() {}
-
-#elif defined(__ANDROID__)
+#if defined(__ANDROID__)
 // ------------------------------------------------- Android: app.pocketlink.LinkSocket
 static jclass gSocketClass = nullptr;
 
@@ -307,62 +170,54 @@ private:
 };
 
 std::unique_ptr<WebSocket> WebSocket::create() { return std::make_unique<AndroidWebSocket>(); }
-
 #else
-// --------------------------------------------------- POSIX sockets (ws:// only)
-class PosixWebSocket : public WebSocket {
+// ------------------------------------- Own sockets + mbedTLS (Windows, Linux)
+// One I/O thread both reads and writes (a TLS connection can't be shared
+// between threads), woken up when there's something to send.
+class StreamWebSocket : public WebSocket {
 public:
-    ~PosixWebSocket() override { close(); }
+    ~StreamWebSocket() override { close(); }
 
     bool connect(const std::string& url, std::string* error) override {
-        auto fail = [&](const std::string& msg) {
+        Url u;
+        if (!parseUrl(url, &u)) {
+            if (error) *error = "bad server address";
+            return false;
+        }
+        if (!stream_.connect(u.host, u.port, u.tls, error)) return false;
+        uint8_t keyBytes[16];
+        for (auto& b : keyBytes) b = static_cast<uint8_t>(rng_());
+        std::string req = "GET " + u.path + " HTTP/1.1\r\nHost: " + u.hostHeader() +
+                          "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + base64(keyBytes, 16) +
+                          "\r\nSec-WebSocket-Version: 13\r\nUser-Agent: PocketLink/" PL_VERSION "\r\n\r\n";
+        auto fail = [&](const char* msg) {
             if (error) *error = msg;
-            if (fd_ >= 0) ::close(fd_);
-            fd_ = -1;
+            stream_.close();
             return false;
         };
-        if (url.rfind("ws://", 0) != 0) return fail("only ws:// is supported in this build");
-        std::string rest = url.substr(5);
-        size_t slash = rest.find('/');
-        std::string hostport = rest.substr(0, slash);
-        std::string path = slash == std::string::npos ? "/" : rest.substr(slash);
-        std::string host = hostport, port = "80";
-        if (size_t c = hostport.find(':'); c != std::string::npos) {
-            host = hostport.substr(0, c);
-            port = hostport.substr(c + 1);
-        }
-        addrinfo hints{}, *res = nullptr;
-        hints.ai_socktype = SOCK_STREAM;
-        if (getaddrinfo(host.c_str(), port.c_str(), &hints, &res) != 0 || !res) return fail("can't find the server");
-        for (addrinfo* a = res; a; a = a->ai_next) {
-            fd_ = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-            if (fd_ < 0) continue;
-            if (::connect(fd_, a->ai_addr, a->ai_addrlen) == 0) break;
-            ::close(fd_);
-            fd_ = -1;
-        }
-        freeaddrinfo(res);
-        if (fd_ < 0) return fail("can't reach the server");
-        std::string req = "GET " + path + " HTTP/1.1\r\nHost: " + hostport +
-                          "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
-        if (!writeAll(req.data(), req.size())) return fail("can't reach the server");
+        if (!stream_.writeAll(req.data(), req.size())) return fail("can't reach the server");
+        // Read the reply head; anything after it is already WebSocket data.
         std::string head;
-        char ch;
-        while (head.find("\r\n\r\n") == std::string::npos) {
-            if (::recv(fd_, &ch, 1, 0) != 1) return fail("server closed the connection");
-            head += ch;
+        char buf[1024];
+        size_t end;
+        while ((end = head.find("\r\n\r\n")) == std::string::npos) {
+            size_t n = stream_.readSome(buf, sizeof buf);
+            if (!n) return fail("server closed the connection");
+            head.append(buf, n);
+            if (head.size() > 65536) return fail("server sent a bad reply");
         }
-        if (head.find(" 101 ") == std::string::npos) return fail("server refused the connection");
+        if (head.compare(0, 12, "HTTP/1.1 101") != 0) return fail("server refused the connection");
+        rx_.assign(head.begin() + static_cast<long>(end + 4), head.end());
+        stream_.setNonBlocking(true);
         open_ = true;
-        reader_ = std::thread([this] { readLoop(); });
+        io_ = std::thread([this] { ioLoop(); });
         return true;
     }
 
     bool send(const void* data, size_t size, bool binary) override {
         if (!open_) return false;
-        std::lock_guard<std::mutex> l(sendMu_);
         std::vector<uint8_t> f;
+        f.reserve(size + 14);
         f.push_back(0x80 | (binary ? 2 : 1));
         if (size < 126) {
             f.push_back(0x80 | static_cast<uint8_t>(size));
@@ -374,16 +229,14 @@ public:
             f.push_back(0x80 | 127);
             for (int i = 7; i >= 0; --i) f.push_back(static_cast<uint8_t>(uint64_t(size) >> (i * 8)));
         }
+        std::lock_guard<std::mutex> l(outMu_);
         uint8_t mask[4];
         for (auto& m : mask) m = static_cast<uint8_t>(rng_());
         f.insert(f.end(), mask, mask + 4);
         const uint8_t* d = static_cast<const uint8_t*>(data);
         for (size_t i = 0; i < size; ++i) f.push_back(d[i] ^ mask[i & 3]);
-        if (!writeAll(f.data(), f.size())) {
-            inbox_.setError("connection lost");
-            open_ = false;
-            return false;
-        }
+        out_.insert(out_.end(), f.begin(), f.end());
+        stream_.wake();
         return true;
     }
 
@@ -392,92 +245,153 @@ public:
     std::string error() const override { return inbox_.error(); }
 
     void close() override {
-        if (fd_ >= 0) {
-            open_ = false;
-            ::shutdown(fd_, SHUT_RDWR);
-        }
-        if (reader_.joinable()) reader_.join();
-        if (fd_ >= 0) ::close(fd_);
-        fd_ = -1;
+        stop_ = true;
+        stream_.wake();
+        if (io_.joinable()) io_.join();
+        open_ = false;
+        stream_.close();
     }
 
 private:
-    bool writeAll(const void* p, size_t n) {
-        const char* c = static_cast<const char*>(p);
-        while (n) {
-            ssize_t w = ::send(fd_, c, n, MSG_NOSIGNAL);
-            if (w <= 0) return false;
-            c += w;
-            n -= static_cast<size_t>(w);
+    static std::string base64(const uint8_t* p, size_t n) {
+        static const char* t = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string s;
+        for (size_t i = 0; i < n; i += 3) {
+            uint32_t v = p[i] << 16 | (i + 1 < n ? p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
+            s += t[v >> 18 & 63];
+            s += t[v >> 12 & 63];
+            s += i + 1 < n ? t[v >> 6 & 63] : '=';
+            s += i + 2 < n ? t[v & 63] : '=';
         }
-        return true;
+        return s;
     }
-    bool readAll(void* p, size_t n) {
-        char* c = static_cast<char*>(p);
-        while (n) {
-            ssize_t r = ::recv(fd_, c, n, 0);
-            if (r <= 0) return false;
-            c += r;
-            n -= static_cast<size_t>(r);
-        }
-        return true;
+
+    void queueRaw(const uint8_t* p, size_t n) {
+        std::lock_guard<std::mutex> l(outMu_);
+        out_.insert(out_.end(), p, p + n);
     }
-    void readLoop() {
-        std::vector<uint8_t> msg;
-        bool msgBinary = true;
-        while (open_) {
-            uint8_t h[2];
-            if (!readAll(h, 2)) break;
+
+    // Parses whole frames out of rx_. Returns false when the server closed the room.
+    bool parseFrames() {
+        size_t pos = 0;
+        for (;;) {
+            if (rx_.size() - pos < 2) break;
+            const uint8_t* h = rx_.data() + pos;
+            size_t hl = 2;
             uint64_t len = h[1] & 0x7F;
             if (len == 126) {
-                uint8_t e[2];
-                if (!readAll(e, 2)) break;
-                len = (e[0] << 8) | e[1];
+                if (rx_.size() - pos < 4) break;
+                len = (h[2] << 8) | h[3];
+                hl = 4;
             } else if (len == 127) {
-                uint8_t e[8];
-                if (!readAll(e, 8)) break;
+                if (rx_.size() - pos < 10) break;
                 len = 0;
-                for (uint8_t b : e) len = (len << 8) | b;
+                for (int i = 0; i < 8; ++i) len = (len << 8) | h[2 + i];
+                hl = 10;
             }
-            std::vector<uint8_t> payload(static_cast<size_t>(len));
-            if (len && !readAll(payload.data(), payload.size())) break;
+            if (h[1] & 0x80) hl += 4;  // servers don't mask, but be tolerant
+            if (rx_.size() - pos < hl + len) break;
+            const uint8_t* payload = h + hl;
             int op = h[0] & 0x0F;
+            bool fin = h[0] & 0x80;
             if (op == 8) {
                 inbox_.setError("the room closed");
-                break;
+                return false;
             }
-            if (op == 9) {  // ping -> pong
-                std::lock_guard<std::mutex> l(sendMu_);
-                uint8_t pong[6] = {0x8A, 0x80, 0, 0, 0, 0};
-                writeAll(pong, 6);
-                continue;
-            }
-            if (op == 1 || op == 2) {
-                msgBinary = op == 2;
-                msg = std::move(payload);
+            if (op == 9) {  // ping -> pong with the same data
+                uint8_t pong[2 + 4 + 125];
+                size_t pl = std::min<size_t>(len, 125);
+                pong[0] = 0x8A;
+                pong[1] = 0x80 | static_cast<uint8_t>(pl);
+                std::memset(pong + 2, 0, 4);
+                std::memcpy(pong + 6, payload, pl);
+                queueRaw(pong, 6 + pl);
+            } else if (op == 1 || op == 2) {
+                msgBinary_ = op == 2;
+                msg_.assign(payload, payload + len);
+                if (fin) inbox_.push({msgBinary_, std::move(msg_)}), msg_.clear();
             } else if (op == 0) {
-                msg.insert(msg.end(), payload.begin(), payload.end());
-            } else {
-                continue;
+                msg_.insert(msg_.end(), payload, payload + len);
+                if (fin) inbox_.push({msgBinary_, std::move(msg_)}), msg_.clear();
             }
-            if (h[0] & 0x80) {
-                inbox_.push({msgBinary, std::move(msg)});
-                msg.clear();
-            }
+            pos += hl + static_cast<size_t>(len);
         }
-        inbox_.setError("connection lost");
+        rx_.erase(rx_.begin(), rx_.begin() + static_cast<long>(pos));
+        return true;
+    }
+
+    void ioLoop() {
+        std::vector<uint8_t> pending;  // bytes being written (must retry with the same data)
+        size_t pendingOff = 0;
+        uint8_t buf[16384];
+        bool ok = parseFrames();
+        while (ok && !stop_) {
+            bool wantWrite = false;
+            // Send everything queued.
+            for (;;) {
+                if (pendingOff >= pending.size()) {
+                    std::lock_guard<std::mutex> l(outMu_);
+                    pending.swap(out_);
+                    out_.clear();
+                    pendingOff = 0;
+                    if (pending.empty()) break;
+                }
+                size_t w;
+                Stream::Io r = stream_.writeSome(pending.data() + pendingOff, pending.size() - pendingOff, &w);
+                if (r == Stream::Io::Closed) {
+                    ok = false;
+                    break;
+                }
+                if (r != Stream::Io::Ok) {
+                    wantWrite = r == Stream::Io::WantWrite;
+                    break;
+                }
+                pendingOff += w;
+            }
+            if (!ok) break;
+            // Read everything available.
+            bool readAny = false;
+            for (;;) {
+                size_t got;
+                Stream::Io r = stream_.readNb(buf, sizeof buf, &got);
+                if (r == Stream::Io::Closed) {
+                    ok = false;
+                    break;
+                }
+                if (r != Stream::Io::Ok) {
+                    if (r == Stream::Io::WantWrite) wantWrite = true;
+                    break;
+                }
+                rx_.insert(rx_.end(), buf, buf + got);
+                readAny = true;
+            }
+            if (readAny && !parseFrames()) break;
+            if (!ok) break;
+            bool more;
+            {
+                std::lock_guard<std::mutex> l(outMu_);
+                more = !out_.empty();
+            }
+            if (!more && !stream_.hasBuffered()) stream_.wait(wantWrite || pendingOff < pending.size(), 1000);
+        }
+        if (!stop_) inbox_.setError("connection lost");
         open_ = false;
     }
 
-    int fd_ = -1;
+    Stream stream_;
     std::atomic<bool> open_{false};
-    std::thread reader_;
-    std::mutex sendMu_;
+    std::atomic<bool> stop_{false};
+    std::thread io_;
+    std::mutex outMu_;
+    std::vector<uint8_t> out_;
+    std::vector<uint8_t> rx_;
+    std::vector<uint8_t> msg_;
+    bool msgBinary_ = true;
     std::mt19937 rng_{std::random_device{}()};
     Inbox inbox_;
 };
 
-std::unique_ptr<WebSocket> WebSocket::create() { return std::make_unique<PosixWebSocket>(); }
+std::unique_ptr<WebSocket> WebSocket::create() { return std::make_unique<StreamWebSocket>(); }
 void initWebSocketPlatform() {}
 #endif
 

@@ -1,6 +1,6 @@
-// Minimal WebSocket client for the link cable relay, with a native backend per
-// platform: WinHTTP (Windows), Java sockets via JNI (Android), POSIX sockets
-// (Linux; ws:// only, used by tests against a local server).
+// Minimal WebSocket client for the link cable relay: Java sockets via JNI on
+// Android, our own sockets + mbedTLS everywhere else (Nagle off, so each
+// frame's buttons go out at once).
 // connect() blocks; messages are received on a background thread and picked
 // up with poll(), so the game loop never waits on the network.
 #pragma once

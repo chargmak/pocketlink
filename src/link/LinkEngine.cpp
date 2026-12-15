@@ -264,16 +264,16 @@ uint32_t LinkEngine::inputsKnown(int player) const {
     return p.inputBase + static_cast<uint32_t>(p.inputs.size());
 }
 
-bool LinkEngine::advance() {
+bool LinkEngine::advance(uint32_t limit) {
     bool any = false;
     for (int guard = 0; guard < 1000000; ++guard) {
         bool progressed = false;
         // The order the consoles run in must never depend on when buttons
         // arrive (mGBA's link timing depends on that order). So a round runs
         // only once every console that's about to start a frame has its
-        // buttons; otherwise nobody moves until they come in.
+        // buttons (and the app's clock allows it); otherwise nobody moves.
         for (auto& pp : players_) {
-            if (pp->awake && pp->needKeys && pp->frame >= inputsKnown(pp->id)) return any;
+            if (pp->awake && pp->needKeys && (pp->frame >= inputsKnown(pp->id) || pp->frame >= limit)) return any;
         }
         for (auto& pp : players_) {
             Player& p = *pp;

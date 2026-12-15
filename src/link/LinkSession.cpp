@@ -1,5 +1,7 @@
 #include "link/LinkSession.h"
 
+#include <cmath>
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -153,6 +155,9 @@ void LinkSession::leave() {
     mySlot_ = -1;
     localPlayer_ = -1;
     desynced_ = false;
+    advantage_ = 0;
+    clockInit_ = false;
+    clockFrame_ = 0;
     waiting_ = false;
     nextHashFrame_ = LinkEngine::kHashInterval;
 }
@@ -279,8 +284,9 @@ void LinkSession::update() {
         return;
     }
 
-    // The host measures the round trip to everyone to pick the button delay.
-    if (state_ == State::Lobby && isHost()) {
+    // Everyone measures the round trip to everyone: the host picks the button
+    // delay from it, and while playing it tells how far behind the others are.
+    if (state_ == State::Lobby || state_ == State::Playing) {
         uint64_t now = nowNs();
         if (now >= nextPingNs_) {
             nextPingNs_ = now + 1000000000ull;
@@ -465,7 +471,10 @@ void LinkSession::start() {
     // through the relay, plus some room for jitter.
     int worst = 0;
     for (const auto& [slot, p] : peers_) worst = std::max(worst, p.pingMs);
-    int frames = static_cast<int>((worst + 30) / 16.7) + 2;
+    // Buttons travel one way (half the round trip); the clocks are kept in
+    // step while playing (see clockAdvantage), so this only needs room for that
+    // plus jitter.
+    int frames = static_cast<int>(std::ceil((worst / 2.0 + 25.0) / kFrameMs));
     delay_ = std::clamp(frames, 3, 20);
     epochMs_ = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                         std::chrono::system_clock::now().time_since_epoch())
@@ -570,19 +579,32 @@ void LinkSession::maybeStartEngine() {
 void LinkSession::tick(uint16_t keys) {
     if (state_ != State::Playing) return;
     const int me = localPlayer_;
-    // Keep exactly `delay` frames of my buttons queued ahead of my console.
+    // One tick = one frame of real time. My buttons for this moment apply
+    // `delay` frames from now, which gives them time to reach everyone. They're
+    // made by the clock, not by how far my console got: if it had to wait for
+    // someone, it catches up, and the delay stays the same.
+    ++clockFrame_;
+    const uint32_t horizon = clockFrame_ + static_cast<uint32_t>(delay_);
     uint32_t next = engine_.inputsKnown(me);
-    if (next <= engine_.frame(me) + static_cast<uint32_t>(delay_)) {
-        engine_.addInput(me, next, keys);
+    if (next < horizon) {
         Writer w;
         w.u32(next);
-        w.u8(1);
-        w.u16(keys);
+        uint8_t count = 0;
+        std::vector<uint8_t> list;
+        for (; next < horizon && count < 60; ++next, ++count) {
+            engine_.addInput(me, next, keys);
+            list.push_back(static_cast<uint8_t>(keys));
+            list.push_back(static_cast<uint8_t>(keys >> 8));
+        }
+        w.u8(count);
+        w.b.insert(w.b.end(), list.begin(), list.end());
         sendBin(kAll, kInput, w.b);
     }
     uint32_t before = engine_.frame(me);
-    engine_.advance();
-    waiting_ = engine_.frame(me) == before;
+    engine_.advance(clockFrame_);
+    (void)before;
+    waiting_ = engine_.frame(me) + 1 < clockFrame_;
+    updateClock();
 
     // Share my console's fingerprint and compare everyone else's.
     uint32_t h;
@@ -604,6 +626,27 @@ void LinkSession::tick(uint16_t keys) {
         if (engine_.hashAt(player, frame, &h) && h != it->second) desynced_ = true;
         it = remoteHashes_.erase(it);
     }
+}
+
+// How many frames this device's game is ahead of the furthest-behind other
+// player right now. Each player sends the buttons for frame N + delay while at
+// frame N, and they take half a round trip to get here.
+void LinkSession::updateClock() {
+    const int me = localPlayer_;
+    double worst = 1e9;
+    bool any = false;
+    for (int p = 0; p < static_cast<int>(order_.size()); ++p) {
+        if (p == me) continue;
+        auto it = peers_.find(order_[p]);
+        double travel = it != peers_.end() && it->second.pingMs > 0 ? it->second.pingMs / 2.0 / kFrameMs : 0.0;
+        double theirs = static_cast<double>(engine_.inputsKnown(p)) - delay_ + travel;
+        worst = std::min(worst, theirs);
+        any = true;
+    }
+    if (!any) return;
+    double adv = static_cast<double>(clockFrame_) - worst;
+    advantage_ = clockInit_ ? advantage_ * 0.95 + adv * 0.05 : adv;  // smooth out jitter
+    clockInit_ = true;
 }
 
 std::vector<uint8_t> LinkSession::localSave() {

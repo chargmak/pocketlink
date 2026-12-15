@@ -81,6 +81,11 @@ public:
     int inputDelay() const { return delay_; }
     bool desynced() const { return desynced_; }
     bool waiting() const { return waiting_; }   // stalled on someone else's buttons
+    // Frames this device runs ahead of the slowest other player (negative:
+    // behind). The app slows down or speeds up a little to keep it near 0, so
+    // nobody waits on late buttons.
+    double clockAdvantage() const { return advantage_; }
+    static constexpr double kFrameMs = 70224.0 * 1000.0 / 4194304.0;
 
     LinkEngine& engine() { return engine_; }
     int localPlayer() const { return localPlayer_; }  // index in engine
@@ -148,6 +153,10 @@ private:
     uint32_t nextHashFrame_ = LinkEngine::kHashInterval;
     bool desynced_ = false;
     bool waiting_ = false;
+    double advantage_ = 0;
+    bool clockInit_ = false;
+    uint32_t clockFrame_ = 0;  // frames of real time since the game started
+    void updateClock();
 };
 
 }  // namespace pl

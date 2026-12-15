@@ -21,6 +21,9 @@ jobs:
         run: cmake -S . -B build -A ${{ matrix.arch }} -DPL_BUILD_TESTS=${{ matrix.arch == 'x64' && 'ON' || 'OFF' }} -DPL_VERSION=0.1.${{ github.run_number }} -DPL_BUILD=${{ github.run_number }}
       - name: Build
         run: cmake --build build --config Release --parallel
+      - name: Online link over the real relay (Windows sockets + TLS)
+        if: matrix.arch == 'x64'
+        run: build/Release/link_session_test.exe https://pocketlink.stamatasdim.workers.dev tests/link_gba.gba 2
       - name: Package
         shell: pwsh
         run: |
@@ -30,6 +33,7 @@ jobs:
           Copy-Item external/mgba/LICENSE dist/LICENSE-mGBA.txt
           Copy-Item external/SDL/LICENSE.txt dist/LICENSE-SDL.txt
           Copy-Item external/imgui/LICENSE.txt dist/LICENSE-imgui.txt
+          Copy-Item external/mbedtls/LICENSE dist/LICENSE-mbedtls.txt
       - uses: actions/upload-artifact@v4
         with:
           name: PocketLink-windows-${{ matrix.arch }}

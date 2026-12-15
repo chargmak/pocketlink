@@ -4,9 +4,10 @@
 // link-specific game menu.
 #include "app/App.h"
 
+#include <algorithm>
+
 #include <imgui.h>
 
-#include <algorithm>
 #include <string>
 
 namespace pl {
@@ -111,13 +112,24 @@ void App::pollLink() {
 
 void App::stepLink() {
     uint64_t now = SDL_GetTicksNS();
-    const uint64_t frameNs = static_cast<uint64_t>(kNs / kLinkFps);
+    // Keep in step with the other players: run a little slower when ahead of
+    // them and a little faster when behind (at most a few percent, which
+    // nobody notices), so their buttons are always here in time.
+    // Within a frame either way is normal (measuring isn't exact), so leave it.
+    double adv = std::clamp(link_.clockAdvantage(), -4.0, 4.0);
+    double off = adv > 1.0 ? adv - 1.0 : adv < -1.0 ? adv + 1.0 : 0.0;
+    double speed = 1.0 - off * 0.02;
+    const uint64_t frameNs = static_cast<uint64_t>(kNs / (kLinkFps * speed));
     if (now < nextFrameNs_) return;
-    if (now - nextFrameNs_ > frameNs * 4) nextFrameNs_ = now;
+    if (now - nextFrameNs_ > frameNs * 8) nextFrameNs_ = now;  // way behind (window dragged?): skip ahead
     // While the phone menu covers the game, keep playing with no buttons held:
     // pausing here would freeze everyone else's game too.
     uint16_t keys = (mobile_ && showMenu_) ? 0 : static_cast<uint16_t>(input_.keys() | touch_.keys());
-    link_.tick(keys);
+    // Catch up if this loop ran late (a slow frame shouldn't slow everyone down).
+    for (int i = 0; i < 3 && now >= nextFrameNs_; ++i) {
+        link_.tick(keys);
+        nextFrameNs_ += frameNs;
+    }
     linkWaitSinceNs_ = link_.waiting() ? (linkWaitSinceNs_ ? linkWaitSinceNs_ : now) : 0;
 
     int16_t buf[4096 * 2];
@@ -125,7 +137,6 @@ void App::stepLink() {
     if (audio_ && n && SDL_GetAudioStreamQueued(audio_) <= audioRate_ / 10 * 4) {
         SDL_PutAudioStreamData(audio_, buf, static_cast<int>(n * 4));
     }
-    nextFrameNs_ += frameNs;
 
     if (now >= linkNextSaveNs_) {
         linkNextSaveNs_ = now + 15 * kNs;
@@ -288,7 +299,7 @@ void App::drawLinkPage() {
         for (const auto& p : link_.peers()) {
             std::string line = p.name + (p.slot == link_.mySlot() ? " (you)" : "");
             line += p.hasHello ? "  -  " + p.title : "  -  ...";
-            if (link_.isHost() && p.slot != link_.mySlot() && p.pingMs >= 0)
+            if (p.slot != link_.mySlot() && p.pingMs >= 0)
                 line += "  (" + std::to_string(p.pingMs) + " ms)";
             ImGui::BulletText("%s", line.c_str());
         }

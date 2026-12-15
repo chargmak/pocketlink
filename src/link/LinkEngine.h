@@ -41,11 +41,11 @@ public:
     void addInput(int player, uint32_t frame, uint16_t keys);
     uint32_t inputsKnown(int player) const;  // first frame without input
 
-    // Runs every console as far as the known inputs allow (the app paces the
-    // game by adding the local player's buttons once per frame). Consoles can't
-    // be held back at an arbitrary frame: a GBA child only moves when its
-    // parent does. Returns true if anything ran.
-    bool advance();
+    // Runs every console as far as the known inputs allow, and no console
+    // starts a frame numbered `limit` or later (the app's clock). Consoles
+    // can't be held back at an arbitrary point: a GBA child only moves when its
+    // parent does, so this stops between rounds. Returns true if anything ran.
+    bool advance(uint32_t limit = UINT32_MAX);
 
     uint32_t frame(int player) const;  // frames completed
     mCore* core(int player);
