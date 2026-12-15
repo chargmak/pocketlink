@@ -8,6 +8,8 @@
 #include <mgba-util/vfs.h>
 #include <mgba/internal/gb/gb.h>
 
+#include <fcntl.h>
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstdarg>
@@ -89,7 +91,45 @@ bool EmuCore::load(const std::string& romPath, const CorePaths& paths, std::stri
         core->deinit(core);
         return false;
     }
-    mCoreAutoloadSave(core);
+    // Open the battery save ourselves at <saveDir>/<rom name>.sav, so the app
+    // (import, cloud sync, link) and the game always use the very same file.
+    // (Relying on mGBA's directory mapping put it elsewhere on some Windows PCs.)
+    {
+        std::string base = romPath;
+        size_t slash = base.find_last_of("/\\");
+        std::string romDir = slash == std::string::npos ? std::string() : base.substr(0, slash + 1);
+        if (slash != std::string::npos) base = base.substr(slash + 1);
+        size_t dot = base.find_last_of('.');
+        if (dot != std::string::npos) base = base.substr(0, dot);
+        std::string dir = paths.saveDir;
+        if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += '/';
+        savePath_ = dir + base + ".sav";
+        // Saves that older versions left next to the ROM move to the saves folder.
+        std::string old = romDir + base + ".sav";
+        if (!dir.empty() && old != savePath_) {
+            VFile* have = VFileOpen(savePath_.c_str(), O_RDONLY);
+            bool missing = !have || have->size(have) == 0;
+            if (have) have->close(have);
+            VFile* src = missing ? VFileOpen(old.c_str(), O_RDONLY) : nullptr;
+            if (src) {
+                ssize_t n = src->size(src);
+                std::vector<uint8_t> buf(n > 0 ? static_cast<size_t>(n) : 0);
+                if (n > 0 && src->read(src, buf.data(), buf.size()) == n) {
+                    VFile* dst = VFileOpen(savePath_.c_str(), O_CREAT | O_TRUNC | O_WRONLY);
+                    if (dst) {
+                        dst->write(dst, buf.data(), buf.size());
+                        dst->close(dst);
+                    }
+                }
+                src->close(src);
+            }
+        }
+        VFile* sav = VFileOpen(savePath_.c_str(), O_CREAT | O_RDWR);
+        if (!sav || !core->loadSave(core, sav)) {
+            if (sav) sav->close(sav);
+            mCoreAutoloadSave(core);  // fall back to mGBA's own choice
+        }
+    }
     core->reset(core);
 
     core->desiredVideoDimensions(core, &w, &h);
@@ -109,17 +149,6 @@ bool EmuCore::load(const std::string& romPath, const CorePaths& paths, std::stri
     core->getGameTitle(core, title);
     title_ = title;
     romPath_ = romPath;
-    {
-        // mGBA names the save after the ROM file: <saveDir>/<rom name without extension>.sav
-        std::string base = romPath;
-        size_t slash = base.find_last_of("/\\");
-        if (slash != std::string::npos) base = base.substr(slash + 1);
-        size_t dot = base.find_last_of('.');
-        if (dot != std::string::npos) base = base.substr(0, dot);
-        std::string dir = paths.saveDir;
-        if (!dir.empty() && dir.back() != '/' && dir.back() != '\\') dir += '/';
-        savePath_ = dir + base + ".sav";
-    }
     core->checksum(core, &crc32_, mCHECKSUM_CRC32);
     core_ = core;
     setAudioRate(audioRate_);
