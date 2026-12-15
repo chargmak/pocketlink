@@ -1,0 +1,173 @@
+// Phone UI: full-screen pages with large touch targets instead of the PC menu
+// bar and floating windows. Also works with a controller (ImGui gamepad nav).
+#include "app/App.h"
+
+#include <imgui.h>
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+namespace pl {
+
+
+bool App::bigButton(const char* label, float widthFrac) {
+    float w = ImGui::GetContentRegionAvail().x * widthFrac;
+    if (widthFrac < 1.0f) w -= ImGui::GetStyle().ItemSpacing.x * (1.0f - widthFrac);
+    return ImGui::Button(label, ImVec2(w, ImGui::GetFrameHeight() * 1.7f));
+}
+
+// PC: a normal window. Phone: a full-screen page with a Back button.
+// Returns false (and has already ended the window) when nothing should be drawn.
+bool App::beginPage(const char* title, bool* open) {
+    if (!mobile_) {
+        ImGui::SetNextWindowSize(ImVec2(440 * ImGui::GetIO().FontGlobalScale, 0), ImGuiCond_Appearing);
+        if (!ImGui::Begin(title, open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
+            ImGui::End();
+            return false;
+        }
+        return true;
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::SetNextWindowFocus();
+    std::string id = std::string("##page_") + title;
+    ImGui::Begin(id.c_str(), nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    if (ImGui::Button("<  Back", ImVec2(0, ImGui::GetFrameHeight() * 1.4f))) *open = false;
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(title);
+    ImGui::Separator();
+    ImGui::Spacing();
+    return true;
+}
+
+bool App::closeTopPage() {
+    for (bool* p : {&showSync_, &showUpdate_, &showAbout_, &showDisplay_}) {
+        if (*p) {
+            *p = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+void App::closeGame() {
+    if (!core_.loaded()) return;
+    core_.saveState(0);  // "Continue" point
+    pushNow();
+    core_.unload();
+    showMenu_ = false;
+    refreshLibrary();
+}
+
+void App::drawMobileHome() {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::Begin("##home", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImGui::SetWindowFontScale(1.4f);
+    ImGui::TextUnformatted("PocketLink");
+    ImGui::SetWindowFontScale(1.0f);
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("Game Boy, Game Boy Color and Game Boy Advance");
+    ImGui::PopStyleColor();
+    ImGui::Spacing();
+    if (update_ && bigButton(("Update to " + update_->version).c_str())) showUpdate_ = true;
+    if (bigButton("Add a game")) showOpenDialog();
+
+    std::vector<std::string> shown(recent_.begin(), recent_.end());
+    for (const auto& l : library_)
+        if (std::find(shown.begin(), shown.end(), l) == shown.end()) shown.push_back(l);
+
+    ImGui::Spacing();
+    ImGui::SeparatorText("Your games");
+    const float footer = ImGui::GetFrameHeight() * 1.7f + ImGui::GetStyle().ItemSpacing.y * 2;
+    ImGui::BeginChild("##games", ImVec2(0, -footer));
+    if (shown.empty()) ImGui::TextWrapped("Tap \"Add a game\" and pick a .gb, .gbc or .gba file.");
+    const float row = ImGui::GetFrameHeight() * 1.6f;
+    for (const auto& r : shown) {
+        ImGui::PushID(r.c_str());
+        if (ImGui::Selectable("##g", false, 0, ImVec2(0, row))) requestOpen(r);
+        ImGui::SameLine();
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (row - ImGui::GetTextLineHeight()) / 2);
+        std::string name = fileName(r);
+        size_t dot = name.find_last_of('.');
+        if (dot != std::string::npos && dot > 0) name.resize(dot);
+        ImGui::TextUnformatted(name.c_str());
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+
+    if (bigButton("Save sync", 0.5f)) showSync_ = true;
+    ImGui::SameLine();
+    if (bigButton("Help", 1.0f)) showAbout_ = true;
+    ImGui::End();
+}
+
+// [-]  label  [+] row with large touch targets.
+static void stepper(const char* id, const char* label, int& value, int lo, int hi, int step) {
+    ImGui::PushID(id);
+    const float h = ImGui::GetFrameHeight() * 1.7f;
+    const float sp = ImGui::GetStyle().ItemSpacing.x;
+    const float mid = ImGui::GetContentRegionAvail().x - 2 * (h + sp);
+    if (ImGui::Button("-", ImVec2(h, h)) && value - step >= lo) value -= step;
+    ImGui::SameLine();
+    ImGui::BeginDisabled();
+    ImGui::Button(label, ImVec2(mid, h));
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("+", ImVec2(h, h)) && value + step <= hi) value += step;
+    ImGui::PopID();
+}
+
+void App::drawMobileMenu() {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::SetNextWindowBgAlpha(0.97f);
+    ImGui::Begin("##gamemenu", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoBringToFrontOnFocus);
+    ImGui::TextDisabled("%s", core_.title().c_str());
+    ImGui::Spacing();
+    if (bigButton("Resume")) showMenu_ = false;
+
+    ImGui::SeparatorText("Save states");
+    if (bigButton("Save state", 0.5f)) { saveState(); showMenu_ = false; }
+    ImGui::SameLine();
+    if (bigButton("Load state", 1.0f)) { loadState(); showMenu_ = false; }
+    stepper("slot", ("Slot " + std::to_string(stateSlot_)).c_str(), stateSlot_, 1, 9, 1);
+
+    ImGui::SeparatorText("Speed");
+    if (bigButton(fastForward_ ? "Fast-forward: on" : "Fast-forward: off")) fastForward_ = !fastForward_;
+    stepper("speed", ("Speed " + std::to_string(fastSpeed_) + "x").c_str(), fastSpeed_, 2, 10, 1);
+
+    ImGui::SeparatorText("More");
+    if (core_.system() == System::GB && bigButton("Display")) showDisplay_ = true;
+    if (bigButton(sync_->paired() ? "Save sync: on" : "Set up save sync")) showSync_ = true;
+    if (update_ && bigButton(("Update to " + update_->version).c_str())) showUpdate_ = true;
+    if (bigButton("Restart game", 0.5f)) { core_.reset(); showMenu_ = false; }
+    ImGui::SameLine();
+    if (bigButton("Change game", 1.0f)) closeGame();
+    if (bigButton("Help")) showAbout_ = true;
+    ImGui::End();
+}
+
+void App::drawDisplayOptions() {
+    if (!showDisplay_ || !beginPage("Display", &showDisplay_)) return;
+    bool border = core_.sgbBorder();
+    if (ImGui::Checkbox("Super Game Boy border", &border)) {
+        core_.setSgbBorder(border);
+        saveSettings();
+    }
+    ImGui::TextWrapped("Shows the decorative frame that some Game Boy games (like Pokemon Red and Blue) "
+                       "draw on a Super Game Boy. Turn it off to make the game bigger.");
+    ImGui::End();
+}
+
+}  // namespace pl

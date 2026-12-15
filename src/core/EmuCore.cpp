@@ -63,13 +63,6 @@ bool EmuCore::load(const std::string& romPath, const CorePaths& paths, std::stri
     // core's master volume stays 0 and every game is silent.
     mCoreConfigSetDefaultIntValue(&core->config, "volume", 0x100);
     mCoreConfigSetDefaultIntValue(&core->config, "sgb.borders", sgbBorder_ ? 1 : 0);
-    if (gbColors_ != GbColors::SuperGameBoy) {
-        // Run original Game Boy games on a plain Game Boy instead of a Super Game Boy,
-        // optionally with the palettes a Game Boy Color picks for them at boot.
-        mCoreConfigSetDefaultValue(&core->config, "gb.model", "DMG");
-        mCoreConfigSetDefaultValue(&core->config, "sgb.model", "DMG");
-        mCoreConfigSetDefaultIntValue(&core->config, "gb.colors", gbColors_ == GbColors::GameBoyColor ? 1 : 0);
-    }
     bool anyBios = false;
     auto setBios = [&](const char* key, const std::string& path) {
         if (!path.empty()) {

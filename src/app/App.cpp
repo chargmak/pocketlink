@@ -35,6 +35,10 @@ bool App::init(int argc, char** argv) {
     mobile_ = true;
     showMenu_ = false;
 #endif
+    if (SDL_getenv("PL_DEBUG_MOBILE")) {  // preview the phone UI on a PC (screenshots/tests)
+        mobile_ = true;
+        showMenu_ = false;
+    }
     paths_ = AppPaths::create();
     net::initPlatform();
     sync_ = std::make_unique<SaveSync>(paths_.data + "sync.json");
@@ -85,11 +89,19 @@ bool App::init(int argc, char** argv) {
         ImGui::GetIO().FontGlobalScale = uiScale;
     }
     touch_.setVisible(mobile_ || SDL_getenv("PL_DEBUG_TOUCH"));
+    if (mobile_) ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;  // menus with a controller
     refreshLibrary();
     ImGui_ImplSDL3_InitForSDLRenderer(window_, renderer_);
     ImGui_ImplSDLRenderer3_Init(renderer_);
 
     if (argc > 1) openRom(argv[1]);
+    if (const char* page = SDL_getenv("PL_DEBUG_PAGE")) {  // e.g. menu, sync, display, help
+        std::string p = page;
+        showMenu_ = p == "menu";
+        showSync_ = p == "sync";
+        showDisplay_ = p == "display";
+        showAbout_ = p == "help";
+    }
     if (const char* sz = SDL_getenv("PL_DEBUG_SIZE")) {
         int w = 0, h = 0;
         if (SDL_sscanf(sz, "%dx%d", &w, &h) == 2) SDL_SetWindowSize(window_, w, h);
@@ -160,6 +172,9 @@ void App::handleEvent(const SDL_Event& e) {
     } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
         touch_.setVisible(false);
     }
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
+        if (!(mobile_ && closeTopPage()) && core_.loaded()) showMenu_ = !showMenu_;
+    }
     switch (e.type) {
     case SDL_EVENT_WILL_ENTER_BACKGROUND:
         onBackground();
@@ -194,7 +209,14 @@ void App::handleHotkey(const SDL_KeyboardEvent& k) {
     const bool ctrl = (k.mod & SDL_KMOD_CTRL) != 0;
     switch (k.scancode) {
     case SDL_SCANCODE_ESCAPE:
-    case SDL_SCANCODE_AC_BACK: showMenu_ = !showMenu_; break;
+    case SDL_SCANCODE_AC_BACK:
+        if (mobile_) {
+            // Back closes the open page first, then toggles the game menu.
+            if (!closeTopPage() && core_.loaded()) showMenu_ = !showMenu_;
+        } else {
+            showMenu_ = !showMenu_;
+        }
+        break;
     case SDL_SCANCODE_F11: toggleFullscreen(); break;
     case SDL_SCANCODE_P: if (ctrl) paused_ = !paused_; break;
     case SDL_SCANCODE_R: if (ctrl) { core_.reset(); toast("Reset"); } break;
@@ -263,6 +285,10 @@ void App::openRom(const std::string& requested) {
 
 void App::stepEmulation() {
     if (!core_.loaded() || paused_ || conflict_) return;
+    if (mobile_ && showMenu_) {  // the phone menu covers the game: hold it still
+        nextFrameNs_ = SDL_GetTicksNS();
+        return;
+    }
     uint64_t now = SDL_GetTicksNS();
     const uint64_t frameNs = static_cast<uint64_t>(kNs / core_.fps());
     const bool fast = fastForward_ || holdFast_;
@@ -342,7 +368,7 @@ void App::render() {
 void App::drawUi() {
     // Keyboard shortcut hints only make sense on PC.
     auto key = [this](const char* k) -> const char* { return mobile_ ? nullptr : k; };
-    if (showMenu_ && ImGui::BeginMainMenuBar()) {
+    if (!mobile_ && showMenu_ && ImGui::BeginMainMenuBar()) {
         if (ImGui::BeginMenu("File")) {
             if (ImGui::MenuItem("Open ROM...", key("Ctrl+O"))) showOpenDialog();
             if (ImGui::BeginMenu("Recent", !recent_.empty())) {
@@ -395,20 +421,6 @@ void App::drawUi() {
                 }
                 ImGui::MenuItem("Integer scaling", nullptr, &integerScale_);
             }
-            if (ImGui::BeginMenu("Game Boy colours")) {
-                static const char* names[] = {"Super Game Boy (with border)", "Game Boy Color",
-                                              "Original (grey)"};
-                for (int i = 0; i < 3; ++i) {
-                    auto c = static_cast<GbColors>(i);
-                    if (ImGui::MenuItem(names[i], nullptr, core_.gbColors() == c) && core_.gbColors() != c) {
-                        core_.setGbColors(c);
-                        saveSettings();
-                        if (core_.loaded() && core_.system() == System::GB) askRestart_ = true;
-                    }
-                }
-                ImGui::TextDisabled("For original Game Boy games");
-                ImGui::EndMenu();
-            }
             bool border = core_.sgbBorder();
             if (ImGui::MenuItem("Super Game Boy border", nullptr, &border)) {
                 core_.setSgbBorder(border);
@@ -434,7 +446,11 @@ void App::drawUi() {
         ImGui::EndMainMenuBar();
     }
 
-    if (!core_.loaded()) {
+    if (mobile_) {
+        if (!core_.loaded()) drawMobileHome();
+        else if (showMenu_) drawMobileMenu();
+        drawDisplayOptions();
+    } else if (!core_.loaded()) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y / 2),
                                 ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -465,29 +481,12 @@ void App::drawUi() {
     drawConflict();
     drawUpdateWindow();
 
-    if (askRestart_) {
-        ImGui::OpenPopup("Restart game?");
-        askRestart_ = false;
-    }
-    if (ImGui::BeginPopupModal("Restart game?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("The new colours need the game to restart.");
-        ImGui::TextDisabled("Progress since your last in-game save will be lost.");
-        if (ImGui::Button("Restart now")) {
-            std::string rom = core_.romPath();
-            ImGui::CloseCurrentPopup();
-            requestOpen(rom);
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Later")) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
-
-    if (showAbout_) {
-        ImGui::Begin("Controls & about", &showAbout_, ImGuiWindowFlags_AlwaysAutoResize);
+    if (showAbout_ && beginPage(mobile_ ? "Help" : "Controls & about", &showAbout_)) {
         if (mobile_) {
-            ImGui::Text("Touch: on-screen buttons, = opens the menu, >> fast-forward");
-            ImGui::Text("Back button: show / hide the menu");
-            ImGui::Text("Controller: Game Boy layout by position (right = A, bottom = B)");
+            ImGui::TextWrapped("Touch: the = button opens the game menu, >> turns fast-forward on or off.");
+            ImGui::TextWrapped("Back button: opens the game menu, or goes back a page.");
+            ImGui::TextWrapped("Controller: buttons work by position like a Game Boy (right = A, bottom = B). "
+                               "The Home button opens the game menu, and the controller can move around menus.");
         } else {
             ImGui::Text("Keyboard: arrows = D-pad, X = A, Z = B, A = L, S = R");
             ImGui::Text("          Enter = Start, Backspace = Select");
@@ -742,31 +741,42 @@ void App::drawConflict() {
 
 void App::drawSyncWindow() {
     if (!showSync_) return;
-    ImGui::SetNextWindowSize(ImVec2(420 * ImGui::GetIO().FontGlobalScale, 0), ImGuiCond_Appearing);
-    if (!ImGui::Begin("Save sync", &showSync_)) {
-        ImGui::End();
-        return;
-    }
+    if (!beginPage("Save sync", &showSync_)) return;
+    // Phones: labels above full-width fields and big buttons; PC: compact form.
+    auto field = [this](const char* label, const char* id, char* buf, size_t size, ImGuiInputTextFlags flags = 0) {
+        if (mobile_) {
+            ImGui::TextUnformatted(label);
+            ImGui::SetNextItemWidth(-1);
+            return ImGui::InputText(id, buf, size, flags);
+        }
+        return ImGui::InputText(label, buf, size, flags);
+    };
+    auto button = [this](const char* label) { return mobile_ ? bigButton(label) : ImGui::Button(label); };
+
     ImGui::TextWrapped("Your battery saves follow you to every device paired with your save account.");
     ImGui::Spacing();
-    if (ImGui::InputText("This device", deviceBuf_, sizeof(deviceBuf_))) sync_->setDeviceName(deviceBuf_);
+    if (field("This device", "##device", deviceBuf_, sizeof(deviceBuf_))) sync_->setDeviceName(deviceBuf_);
 
     if (!sync_->paired()) {
-        ImGui::InputText("Server", serverBuf_, sizeof(serverBuf_));
+        if (!mobile_) ImGui::InputText("Server", serverBuf_, sizeof(serverBuf_));  // advanced, PC only
         ImGui::SeparatorText("First device");
-        if (ImGui::Button("Create my save account")) {
+        if (button("Create my save account")) {
             syncError_.clear();
             if (sync_->createAccount(serverBuf_, &syncError_)) {
                 toast("Save sync is on");
                 syncOnLoad();
             }
         }
-        ImGui::SeparatorText("Add this device to an existing account");
-        ImGui::TextDisabled("On a paired device: File > Save sync > Pair another device");
-        ImGui::SetNextItemWidth(120 * ImGui::GetIO().FontGlobalScale);
-        ImGui::InputText("Code", codeBuf_, sizeof(codeBuf_), ImGuiInputTextFlags_CharsUppercase);
-        ImGui::SameLine();
-        if (ImGui::Button("Join")) {
+        ImGui::SeparatorText("Already have an account?");
+        ImGui::TextWrapped("On a device that already syncs, open Save sync and get a pairing code.");
+        if (mobile_) {
+            field("Pairing code", "##code", codeBuf_, sizeof(codeBuf_), ImGuiInputTextFlags_CharsUppercase);
+        } else {
+            ImGui::SetNextItemWidth(120 * ImGui::GetIO().FontGlobalScale);
+            ImGui::InputText("Code", codeBuf_, sizeof(codeBuf_), ImGuiInputTextFlags_CharsUppercase);
+            ImGui::SameLine();
+        }
+        if (button("Join")) {
             syncError_.clear();
             if (sync_->joinWithCode(serverBuf_, codeBuf_, &syncError_)) {
                 codeBuf_[0] = 0;
@@ -776,22 +786,22 @@ void App::drawSyncWindow() {
         }
     } else {
         ImGui::Text("Status: %s", syncStatus_.empty() ? "On" : syncStatus_.c_str());
-        ImGui::TextDisabled("Server: %s", sync_->server().c_str());
+        if (!mobile_) ImGui::TextDisabled("Server: %s", sync_->server().c_str());
         ImGui::SeparatorText("Pair another device");
-        if (ImGui::Button("Get a pairing code")) {
+        if (button("Get a pairing code")) {
             syncError_.clear();
             pairCode_ = sync_->makePairingCode(&syncError_);
         }
         if (!pairCode_.empty()) {
-            ImGui::SameLine();
+            if (!mobile_) ImGui::SameLine();
             ImGui::Text("Code: %s  (valid 10 minutes)", pairCode_.c_str());
         }
         ImGui::SeparatorText("This device");
-        if (core_.loaded() && ImGui::Button("Sync this game now")) {
+        if (core_.loaded() && button("Sync this game now")) {
             pushNow();
             if (!conflict_) syncOnLoad();
         }
-        if (ImGui::Button("Stop syncing on this device")) {
+        if (button("Stop syncing on this device")) {
             sync_->unpair();
             syncStatus_.clear();
             toast("Save sync turned off on this device");
@@ -855,15 +865,12 @@ void App::pollUpdates() {
 
 void App::drawUpdateWindow() {
     if (!showUpdate_ || !update_) return;
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y / 2),
-                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::Begin("Update", &showUpdate_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
+    if (!beginPage("Update", &showUpdate_)) return;
     ImGui::Text("PocketLink %s is available.", update_->version.c_str());
     ImGui::TextDisabled("You have %s.", updater::currentVersion());
     if (!update_->notes.empty()) {
         ImGui::Spacing();
-        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24);
+        ImGui::PushTextWrapPos(mobile_ ? 0.0f : ImGui::GetFontSize() * 24);
         ImGui::TextUnformatted(update_->notes.c_str());
         ImGui::PopTextWrapPos();
     }
@@ -873,7 +880,7 @@ void App::drawUpdateWindow() {
     } else {
         if (!updateError_.empty()) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", updateError_.c_str());
         ImGui::TextDisabled("Your game is saved first. Everyone you link with needs the same version.");
-        if (ImGui::Button("Install now")) {
+        if (mobile_ ? bigButton("Install now") : ImGui::Button("Install now")) {
             updateError_.clear();
 #if defined(_WIN32)
             updateFile_ = paths_.data + "update.exe";
@@ -887,8 +894,10 @@ void App::drawUpdateWindow() {
                 return updater::download(info, dest, &err) ? std::string() : (err.empty() ? "download failed" : err);
             });
         }
-        ImGui::SameLine();
-        if (ImGui::Button("Later")) showUpdate_ = false;
+        if (!mobile_) {
+            ImGui::SameLine();
+            if (ImGui::Button("Later")) showUpdate_ = false;
+        }
     }
     ImGui::End();
 }
@@ -918,7 +927,6 @@ void App::loadSettings() {
         if (k == "scale") scale_ = std::clamp(std::atoi(v.c_str()), 1, 6);
         else if (k == "integerScale") integerScale_ = v == "1";
         else if (k == "sgbBorder") core_.setSgbBorder(v == "1");
-        else if (k == "gbColors") core_.setGbColors(static_cast<GbColors>(std::clamp(std::atoi(v.c_str()), 0, 2)));
         else if (k == "fastSpeed") fastSpeed_ = std::clamp(std::atoi(v.c_str()), 2, 10);
         else if (k == "recent" && recent_.size() < kMaxRecent) recent_.push_back(v);
     }
@@ -929,7 +937,6 @@ void App::saveSettings() {
     out << "scale=" << scale_ << "\n";
     out << "integerScale=" << (integerScale_ ? 1 : 0) << "\n";
     out << "sgbBorder=" << (core_.sgbBorder() ? 1 : 0) << "\n";
-    out << "gbColors=" << static_cast<int>(core_.gbColors()) << "\n";
     out << "fastSpeed=" << fastSpeed_ << "\n";
     for (const auto& r : recent_) out << "recent=" << r << "\n";
 }

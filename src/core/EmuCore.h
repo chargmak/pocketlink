@@ -12,9 +12,6 @@ namespace pl {
 
 enum class System { None, GB, GBC, GBA };
 
-// How original (non-Color) Game Boy games are coloured. Applies when a game is opened.
-enum class GbColors { SuperGameBoy, GameBoyColor, Classic };
-
 // Bit layout matches mGBA's key bits for both GB and GBA cores.
 enum Key : uint32_t {
     KeyA = 1u << 0, KeyB = 1u << 1, KeySelect = 1u << 2, KeyStart = 1u << 3,
@@ -45,8 +42,6 @@ public:
     // Super Game Boy border around SGB-enhanced games (e.g. Pokemon Red/Blue/Yellow).
     void setSgbBorder(bool on);
     bool sgbBorder() const { return sgbBorder_; }
-    void setGbColors(GbColors c) { gbColors_ = c; }
-    GbColors gbColors() const { return gbColors_; }
     // Hardware being emulated, e.g. "Super Game Boy" (for Help > About).
     std::string modelName() const;
     void runFrame();
@@ -88,7 +83,6 @@ private:
     std::string title_, romPath_, savePath_;
     uint32_t crc32_ = 0;
     bool sgbBorder_ = true;
-    GbColors gbColors_ = GbColors::SuperGameBoy;
 };
 
 const char* systemName(System s);

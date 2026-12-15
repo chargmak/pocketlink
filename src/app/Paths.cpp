@@ -4,9 +4,11 @@
 
 namespace pl {
 
+// Returns the folder with a trailing separator, so callers can append file names.
 static std::string ensureDir(const std::string& path) {
     SDL_CreateDirectory(path.c_str());
-    return path;
+    char sep = path.find('\\') != std::string::npos ? '\\' : '/';
+    return path + sep;
 }
 
 AppPaths AppPaths::create() {

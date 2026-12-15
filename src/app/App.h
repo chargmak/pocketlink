@@ -54,6 +54,14 @@ private:
     void startUpdateCheck(bool manual);
     void pollUpdates();
     void drawUpdateWindow();
+    // Phone UI (full-screen pages instead of the PC menu bar and windows)
+    bool beginPage(const char* title, bool* open);
+    void drawMobileHome();
+    void drawMobileMenu();
+    void drawDisplayOptions();
+    bool bigButton(const char* label, float widthFrac = 1.0f);
+    void closeGame();
+    bool closeTopPage();
     void stepEmulation();
     void pushAudio();
     void render();
@@ -114,7 +122,7 @@ private:
     bool integerScale_ = true;
     bool showMenu_ = true;
     bool showAbout_ = false;
-    bool askRestart_ = false;
+    bool showDisplay_ = false;
     int stateSlot_ = 1;
     unsigned texW_ = 0, texH_ = 0;
 
