@@ -11,3 +11,12 @@ bucket_name = "pocketlink-files"
 [[kv_namespaces]]
 binding = "KV"
 id = "86402b5554ca4b16a74ebd5cff9bb5d8"
+
+# Link cable rooms (one Durable Object per room code).
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "LinkRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LinkRoom"]

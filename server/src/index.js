@@ -11,6 +11,13 @@
 // Updates (public, no auth)
 //   GET  /updates/<path>                -> files from R2 under updates/ (manifest.json, builds)
 //
+// Link cable relay (public; the room code is the secret)
+//   POST /v1/link/rooms                 -> { code }               new room, open for 30 minutes
+//   GET  /v1/link/rooms/:code/ws?name=&build=  (WebSocket)        join; first to join hosts
+//   Binary messages: client sends [target slot or 255 = everyone] + payload,
+//   and receives [sender slot] + payload. The room sends JSON text messages
+//   {type:"welcome"|"players"|"error"} and players can send {type:"lock"} (host only).
+//
 // Auth: "Authorization: Bearer <token>". Only SHA-256(token) is stored.
 
 const KINDS = new Set(["save", "state"]);
@@ -41,6 +48,13 @@ async function route(req, env) {
 
   if (p === "/v1/health") return json({ ok: true });
   if (p.startsWith("/updates/") && (m === "GET" || m === "HEAD")) return serveUpdate(p.slice(9), env);
+
+  if (p === "/v1/link/rooms" && m === "POST") return createRoom(req, env);
+  const lm = p.match(/^\/v1\/link\/rooms\/([A-Za-z0-9]{6})\/ws$/);
+  if (lm) {
+    const code = lm[1].toUpperCase();
+    return env.ROOMS.get(env.ROOMS.idFromName(code)).fetch(req);
+  }
 
   if (p === "/v1/groups" && m === "POST") return createGroup(env);
   if (p === "/v1/pair/redeem" && m === "POST") return redeemPair(req, env);
@@ -129,12 +143,7 @@ async function createPair(group, env) {
 }
 
 async function redeemPair(req, env) {
-  // Slow down guessing: at most 20 attempts per IP per 10 minutes.
-  const ip = req.headers.get("cf-connecting-ip") || "local";
-  const rlKey = `rl:${ip}`;
-  const attempts = parseInt((await env.KV.get(rlKey)) || "0", 10);
-  if (attempts >= 20) throw new HttpError(429, "too many attempts, wait 10 minutes");
-  await env.KV.put(rlKey, String(attempts + 1), { expirationTtl: PAIR_TTL });
+  await rateLimit(req, env, "rl", 20);  // slow down code guessing
 
   let body;
   try { body = await req.json(); } catch { throw new HttpError(400, "expected JSON"); }
@@ -222,4 +231,134 @@ async function serveUpdate(path, env) {
       "cache-control": path.endsWith(".json") ? "no-cache" : "public, max-age=86400",
     },
   });
+}
+
+// At most `max` calls per IP per 10 minutes for this kind of request.
+async function rateLimit(req, env, kind, max) {
+  const ip = req.headers.get("cf-connecting-ip") || "local";
+  const key = `${kind}:${ip}`;
+  const n = parseInt((await env.KV.get(key)) || "0", 10);
+  if (n >= max) throw new HttpError(429, "too many attempts, wait 10 minutes");
+  await env.KV.put(key, String(n + 1), { expirationTtl: PAIR_TTL });
+}
+
+// ---------- link cable relay ----------
+
+async function createRoom(req, env) {
+  await rateLimit(req, env, "room", 30);
+  for (let i = 0; i < 5; ++i) {
+    const code = randomCode();
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(code));
+    const r = await stub.fetch("https://room/init", { method: "POST" });
+    if (r.ok) return json({ code });
+  }
+  throw new HttpError(503, "try again");
+}
+
+const ROOM_TTL = 30 * 60 * 1000;
+const MAX_PLAYERS = 4;
+
+// One room per code. Uses WebSocket hibernation, so an idle room costs nothing.
+export class LinkRoom {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === "/init") {
+      if (await this.state.storage.get("created")) return new Response("taken", { status: 409 });
+      await this.state.storage.put({ created: Date.now(), locked: false });
+      await this.state.storage.setAlarm(Date.now() + ROOM_TTL);
+      return new Response("ok");
+    }
+    if (req.headers.get("upgrade") !== "websocket") return json({ error: "expected a WebSocket" }, 426);
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    this.state.acceptWebSocket(server);
+    const fail = (message) => {
+      server.send(JSON.stringify({ type: "error", message }));
+      server.close(4000, message);
+      return new Response(null, { status: 101, webSocket: client });
+    };
+
+    const created = await this.state.storage.get("created");
+    if (!created) return fail("This code doesn't exist. Check it and try again.");
+    if (await this.state.storage.get("locked")) return fail("That game has already started.");
+    const name = (url.searchParams.get("name") || "Player").slice(0, 24);
+    const build = parseInt(url.searchParams.get("build") || "0", 10);
+    const others = this.players();
+    if (others.length >= MAX_PLAYERS) return fail("This room is full (4 players).");
+    const host = others.find((p) => p.slot === 0);
+    if (host && host.build !== build) {
+      return fail(`Everyone needs the same PocketLink version. The host has version 0.1.${host.build}, ` +
+                  `you have 0.1.${build}. Update and try again.`);
+    }
+    const used = new Set(others.map((p) => p.slot));
+    let slot = 0;
+    while (used.has(slot)) ++slot;
+    server.serializeAttachment({ slot, name, build });
+    server.send(JSON.stringify({ type: "welcome", slot, players: [...others, { slot, name, build }] }));
+    this.broadcastPlayers();
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  players() {
+    return this.state.getWebSockets()
+      .map((ws) => ws.deserializeAttachment())
+      .filter((a) => a && typeof a.slot === "number");
+  }
+
+  broadcastPlayers() {
+    const msg = JSON.stringify({ type: "players", players: this.players() });
+    for (const ws of this.state.getWebSockets()) {
+      try { ws.send(msg); } catch {}
+    }
+  }
+
+  async webSocketMessage(ws, msg) {
+    const me = ws.deserializeAttachment();
+    if (!me) return;
+    if (typeof msg === "string") {
+      let m;
+      try { m = JSON.parse(msg); } catch { return; }
+      if (m.type === "lock" && me.slot === 0) await this.state.storage.put("locked", true);
+      return;
+    }
+    const data = new Uint8Array(msg);
+    if (data.length < 1) return;
+    const target = data[0];
+    const out = new Uint8Array(data.length);
+    out.set(data);
+    out[0] = me.slot;
+    for (const other of this.state.getWebSockets()) {
+      if (other === ws) continue;
+      const a = other.deserializeAttachment();
+      if (!a || (target !== 255 && a.slot !== target)) continue;
+      try { other.send(out); } catch {}
+    }
+  }
+
+  async webSocketClose(ws) {
+    try { ws.close(1000, "bye"); } catch {}
+    this.broadcastPlayers();
+    if (this.players().length === 0 && (await this.state.storage.get("locked"))) {
+      await this.state.storage.deleteAll();  // game over: the code can't be reused
+      await this.state.storage.put({ created: 0, locked: true });
+    }
+  }
+
+  async webSocketError(ws) {
+    await this.webSocketClose(ws);
+  }
+
+  async alarm() {
+    if (this.players().length === 0) {
+      await this.state.storage.deleteAll();
+    } else {
+      await this.state.storage.setAlarm(Date.now() + ROOM_TTL);
+    }
+  }
 }

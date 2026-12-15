@@ -27,7 +27,7 @@ public:
     void draw(ImDrawList* dl, bool showL_R) const;
 
     bool visible() const { return visible_; }
-    void setVisible(bool v) { visible_ = v; if (!v) fingers_.clear(); }
+    void setVisible(bool v) { visible_ = v; if (!v) { fingers_.clear(); tapping_.clear(); } }
 
 private:
     struct Circle { float x, y, r; };
@@ -35,6 +35,7 @@ private:
 
     bool visible_ = false;
     std::map<SDL_FingerID, uint32_t> fingers_;  // keys held by each finger
+    std::map<SDL_FingerID, int> tapping_;       // finger that went down on = or >> (Action)
     Circle dpad_{}, a_{}, b_{}, l_{}, r_{}, start_{}, select_{}, menu_{}, ff_{};
 };
 

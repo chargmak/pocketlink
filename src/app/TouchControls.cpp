@@ -100,17 +100,33 @@ TouchControls::Action TouchControls::handleEvent(const SDL_Event& e, float W, fl
     case SDL_EVENT_FINGER_MOTION: {
         visible_ = true;
         float x = e.tfinger.x * W, y = e.tfinger.y * H;
+        // = and >> act when the finger lifts: if the menu opened on touch-down,
+        // the same tap would land on whatever menu button appears under it.
         if (e.type == SDL_EVENT_FINGER_DOWN) {
-            if (inside(x, y, menu_.x, menu_.y, menu_.r * 1.4f)) return ActMenu;
-            if (inside(x, y, ff_.x, ff_.y, ff_.r * 1.4f)) return ActFastForward;
+            if (inside(x, y, menu_.x, menu_.y, menu_.r * 1.4f)) {
+                tapping_[e.tfinger.fingerID] = ActMenu;
+                return None;
+            }
+            if (inside(x, y, ff_.x, ff_.y, ff_.r * 1.4f)) {
+                tapping_[e.tfinger.fingerID] = ActFastForward;
+                return None;
+            }
         }
+        if (tapping_.count(e.tfinger.fingerID)) break;
         fingers_[e.tfinger.fingerID] = keysAt(x, y);
         break;
     }
     case SDL_EVENT_FINGER_UP:
-    case SDL_EVENT_FINGER_CANCELED:
+    case SDL_EVENT_FINGER_CANCELED: {
         fingers_.erase(e.tfinger.fingerID);
+        auto t = tapping_.find(e.tfinger.fingerID);
+        if (t != tapping_.end()) {
+            Action a = static_cast<Action>(t->second);
+            tapping_.erase(t);
+            if (e.type == SDL_EVENT_FINGER_UP) return a;
+        }
         break;
+    }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         setVisible(false);  // a controller is in use; get out of the way
         break;
