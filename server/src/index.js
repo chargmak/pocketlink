@@ -10,7 +10,7 @@
 //        -> 200 { sha256 } or 409 { current } when another device changed it first
 // Updates (public, no auth)
 //   GET  /updates/<path>                -> files from R2 under updates/ (manifest.json, builds)
-//   GET  /download/<platform>           -> latest install file for windows-x64, windows-arm64,
+//   GET  /download/<platform>           -> latest install file for windows-x64, windows-arm64, ios,
 //                                          android or trimui-brick, with a friendly file name
 //
 // Website: everything else that matches a file in ../site is served by Workers Static Assets
@@ -264,6 +264,7 @@ const DOWNLOADS = {
   "windows-x64": { file: "PocketLink-x64.exe", name: (v) => `PocketLink-${v}-x64.exe`, type: "application/vnd.microsoft.portable-executable" },
   "windows-arm64": { file: "PocketLink-arm64.exe", name: (v) => `PocketLink-${v}-arm64.exe`, type: "application/vnd.microsoft.portable-executable" },
   "android": { file: "PocketLink.apk", name: (v) => `PocketLink-${v}.apk`, type: "application/vnd.android.package-archive" },
+  "ios": { file: "PocketLink.ipa", name: (v) => `PocketLink-${v}.ipa`, type: "application/octet-stream" },
   "trimui-brick": { file: "PocketLink-Brick.zip", name: (v) => `PocketLink-Brick-${v}.zip`, type: "application/zip" },
 };
 

@@ -360,3 +360,14 @@ q { quotes: "“" "”"; }
   .code-chip { font-size: 1.6rem; }
   .keys { font-size: 0.95rem; }
 }
+
+/* iPhone: SideStore source and the two-language guide */
+.source-url { margin-top: 0.75rem; font-size: 0.85rem; word-break: break-all; color: var(--muted); }
+.small-link { margin-top: 0.75rem; font-size: 0.95rem; color: var(--muted); }
+.lang-switch { display: flex; gap: 0.5rem; margin-top: 1.5rem; }
+.guide[hidden] { display: none; }
+.guide-need { margin-bottom: 1.6rem; max-width: 40em; }
+.guide .more { grid-column: auto; margin-top: 1.6rem; }
+.source-url code { white-space: normal; word-break: break-all; }
+/* The pixel font has no Greek letters */
+.guide:lang(el) h4, .guide:lang(el) summary, [data-lang="el"] { font-family: var(--text); font-weight: 700; }

@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PocketLink: play Game Boy games together, from anywhere</title>
-<meta name="description" content="PocketLink plays Game Boy, Game Boy Color and Game Boy Advance games on Windows, Android and the TrimUI Brick, with online link cable play and save sync.">
+<meta name="description" content="PocketLink plays Game Boy, Game Boy Color and Game Boy Advance games on Windows, Android, iPhone and the TrimUI Brick, with online link cable play and save sync.">
 <meta name="theme-color" content="#2E3478">
 <meta property="og:title" content="PocketLink">
-<meta property="og:description" content="Play Game Boy games together, from anywhere. Windows, Android and TrimUI Brick.">
+<meta property="og:description" content="Play Game Boy games together, from anywhere. Windows, Android, iPhone and TrimUI Brick.">
 <meta property="og:image" content="/icon.png">
 <link rel="icon" href="/icon.png" type="image/png">
 <link rel="preload" href="/fonts/pixelify-sans.woff2" as="font" type="font/woff2" crossorigin>
@@ -32,7 +32,7 @@
   <div class="hero-body">
     <div class="hero-text">
       <h1>Play Game&nbsp;Boy games together, from anywhere.</h1>
-      <p class="lede">PocketLink plays Game Boy, Game Boy Color and Game Boy Advance games on your PC, your Android phone and the TrimUI Brick. Link up with a friend over the internet like you had a cable between you, and pick up your save on any of your devices.</p>
+      <p class="lede">PocketLink plays Game Boy, Game Boy Color and Game Boy Advance games on your PC, your Android phone or iPhone, and the TrimUI Brick. Link up with a friend over the internet like you had a cable between you, and pick up your save on any of your devices.</p>
       <div class="hero-cta">
         <a class="btn btn-big" id="hero-cta" href="#get">Get PocketLink</a>
         <p class="hero-version" id="hero-version" hidden></p>
@@ -64,7 +64,7 @@
           <span class="tile-mine" hidden>Your device</span>
         </button>
         <button class="tile" role="tab" id="tab-iphone" aria-controls="panel-iphone" aria-selected="false" tabindex="-1" data-platform="iphone">
-          <svg class="tile-icon" viewBox="0 0 16 12" shape-rendering="crispEdges" aria-hidden="true"><path fill="var(--night)" d="M4 0h8v1h-8zM4 1h1v1h-1zM7 1h2v1h-2zM11 1h1v1h-1zM4 2h1v1h-1zM11 2h1v1h-1zM4 3h1v1h-1zM11 3h1v1h-1zM4 4h1v1h-1zM11 4h1v1h-1zM4 5h1v1h-1zM11 5h1v1h-1zM4 6h1v1h-1zM11 6h1v1h-1zM4 7h1v1h-1zM11 7h1v1h-1zM4 8h1v1h-1zM11 8h1v1h-1zM4 9h1v1h-1zM11 9h1v1h-1zM4 10h8v1h-8z"/><path fill="var(--lime)" d="M5 1h2v1h-2zM9 1h2v1h-2zM5 2h6v1h-6zM5 3h6v1h-6zM5 4h6v1h-6zM5 5h6v1h-6zM5 6h6v1h-6zM5 7h6v1h-6zM5 8h6v1h-6zM5 9h6v1h-6z"/></svg><span class="tile-name">iPhone</span><span class="tile-sub">Coming soon</span>
+          <svg class="tile-icon" viewBox="0 0 16 12" shape-rendering="crispEdges" aria-hidden="true"><path fill="var(--night)" d="M4 0h8v1h-8zM4 1h1v1h-1zM7 1h2v1h-2zM11 1h1v1h-1zM4 2h1v1h-1zM11 2h1v1h-1zM4 3h1v1h-1zM11 3h1v1h-1zM4 4h1v1h-1zM11 4h1v1h-1zM4 5h1v1h-1zM11 5h1v1h-1zM4 6h1v1h-1zM11 6h1v1h-1zM4 7h1v1h-1zM11 7h1v1h-1zM4 8h1v1h-1zM11 8h1v1h-1zM4 9h1v1h-1zM11 9h1v1h-1zM4 10h8v1h-8z"/><path fill="var(--lime)" d="M5 1h2v1h-2zM9 1h2v1h-2zM5 2h6v1h-6zM5 3h6v1h-6zM5 4h6v1h-6zM5 5h6v1h-6zM5 6h6v1h-6zM5 7h6v1h-6zM5 8h6v1h-6zM5 9h6v1h-6z"/></svg><span class="tile-name">iPhone</span><span class="tile-sub">iOS 15 or newer, with SideStore</span>
           <span class="tile-mine" hidden>Your device</span>
         </button>
       </div>
@@ -145,10 +145,74 @@
 
       <!-- iPhone -->
       <div class="panel" role="tabpanel" id="panel-iphone" aria-labelledby="tab-iphone" tabindex="0" hidden>
-        <div class="panel-download panel-soon">
-          <h3>iPhone is next</h3>
-          <p>The iPhone version is being built now. PocketLink isn't in the App Store, so on iPhone it will install with <b>SideStore</b>, a free app that installs apps using your own Apple Account.</p>
-          <p>When it's ready, this page will have the download and step-by-step setup. Until then, play on a PC or an Android phone.</p>
+        <div class="panel-download">
+          <h3>PocketLink for iPhone</h3>
+          <p>PocketLink isn't in the App Store, so it installs with <b>SideStore</b>, a free app installer that uses your own Apple Account. You set SideStore up once with a Windows PC and the phone's cable, in about 20 minutes. After that, installs and updates happen on the iPhone.</p>
+          <div class="dl-row">
+            <a class="btn" href="sidestore://source?url=https%3A%2F%2Fpocketlink.stamatasdim.workers.dev%2Fupdates%2Fsidestore.json" data-only="ios" hidden>Add PocketLink to SideStore</a>
+            <button class="btn btn-quiet" type="button" data-copy-source>Copy SideStore source</button>
+          </div>
+          <p class="source-url"><code>https://pocketlink.stamatasdim.workers.dev/updates/sidestore.json</code></p>
+          <p class="dl-meta" data-meta="ios"></p>
+          <p class="small-link">Already have SideStore and prefer the file? <a href="/download/ios" download>Download the .ipa</a>, then add it in SideStore under <b>My Apps</b> with <b>+</b>.</p>
+          <div class="lang-switch" role="group" aria-label="Guide language">
+            <button class="btn btn-small" type="button" data-lang="en" aria-pressed="true">English</button>
+            <button class="btn btn-small btn-quiet" type="button" data-lang="el" aria-pressed="false" lang="el">Ελληνικά</button>
+          </div>
+        </div>
+
+        <div class="guide" lang="en" data-guide="en">
+          <p class="guide-need"><b>You need:</b> the iPhone (iOS 15 or newer) and its cable, a Windows PC, and your Apple Account password. Only Apple sees the password; it's used to sign the apps.</p>
+          <ol class="steps">
+            <li><h4>On the iPhone: get LocalDevVPN</h4><p>Install <b>LocalDevVPN</b> (free) from the App Store. Open it, tap <b>Connect</b> and allow the VPN setting. It isn't a real VPN: it stays on the phone and lets SideStore renew apps without a PC.</p></li>
+            <li><h4>On the PC: get iTunes and iloader</h4><p>Install <b>iTunes</b> from <a href="https://www.apple.com/itunes/">apple.com/itunes</a> or the Microsoft Store. The Apple Devices app alone isn't enough. Then install <b>iloader</b> for Windows (the <code>.msi</code> file) from <a href="https://github.com/nab138/iloader/releases">its GitHub releases page</a>. Only download it from there or iloader.app.</p></li>
+            <li><h4>Install SideStore</h4><p>Plug the iPhone into the PC, unlock it and tap <b>Trust</b>. In iloader, click <b>Refresh</b> until the phone appears and sign in with your Apple Account, typing the 6-digit code the phone shows. Choose <b>SideStore (Stable)</b> and wait for <b>SideStore Installed!</b></p></li>
+            <li><h4>Let SideStore run</h4><p>On the iPhone, open <b>Settings &gt; General &gt; VPN &amp; Device Management</b>, tap your Apple Account and <b>Trust</b>. Turn on <b>Settings &gt; Privacy &amp; Security &gt; Developer Mode</b> (the phone restarts). Connect LocalDevVPN, open SideStore, allow what it asks and sign in under its Settings. You can unplug now.</p></li>
+            <li><h4>Install PocketLink</h4><p>Tap <b>Add PocketLink to SideStore</b> on this page from the iPhone. Or in SideStore open <b>Sources</b>, tap <b>+</b> and paste the source link above. Then open <b>Browse</b>, find <b>PocketLink</b> and tap <b>Get</b>.</p></li>
+            <li><h4>Add a game and play</h4><p>Tap <b>Add a game</b> and pick a <code>.gb</code>, <code>.gbc</code> or <code>.gba</code> file from Files. To move games from a PC, use iCloud Drive or email them to yourself. Games and saves live in Files, under <b>On My iPhone &gt; PocketLink</b>.</p></li>
+            <li><h4>Keep it working</h4><p>Apps installed with a free Apple Account need renewing every 7 days. SideStore does it in the background while LocalDevVPN is connected; open SideStore every few days to be safe. If SideStore itself runs out, plug into the PC and repeat step 3. Your games and saves stay put.</p></li>
+          </ol>
+          <details class="more">
+            <summary>If something goes wrong</summary>
+            <table class="keys">
+              <thead><tr><th scope="col">Problem</th><th scope="col">What to do</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">iloader doesn't see the iPhone</th><td>Install iTunes (not only Apple Devices), unlock the phone, tap Trust, click Refresh.</td></tr>
+                <tr><th scope="row"><q>Untrusted Developer</q></th><td>Trust your Apple Account in VPN &amp; Device Management (step 4).</td></tr>
+                <tr><th scope="row">SideStore can't install or refresh</th><td>Open LocalDevVPN, tap Connect, try again.</td></tr>
+                <tr><th scope="row">PocketLink won't open after a week</th><td>Open SideStore and refresh PocketLink in My Apps.</td></tr>
+                <tr><th scope="row">Linking says the versions differ</th><td>Update PocketLink in SideStore's My Apps. Your friend updates too.</td></tr>
+              </tbody>
+            </table>
+            <p class="small-link">A free Apple Account can have 3 apps installed this way at once (SideStore is one of them) and 10 installs a week.</p>
+          </details>
+        </div>
+
+        <div class="guide" lang="el" data-guide="el">
+          <p class="guide-need"><b>Χρειάζεσαι:</b> το iPhone (iOS 15 ή νεότερο) και το καλώδιό του, έναν υπολογιστή με Windows και τον κωδικό του Apple ID σου. Τον κωδικό τον βλέπει μόνο η Apple· χρησιμοποιείται για την υπογραφή των εφαρμογών.</p>
+          <ol class="steps">
+            <li><h4>Στο iPhone: το LocalDevVPN</h4><p>Εγκατάστησε το <b>LocalDevVPN</b> (δωρεάν) από το App Store. Άνοιξέ το, πάτησε <b>Connect</b> και επίτρεψε τη ρύθμιση VPN. Δεν είναι πραγματικό VPN: μένει μέσα στο κινητό και αφήνει το SideStore να ανανεώνει εφαρμογές χωρίς υπολογιστή.</p></li>
+            <li><h4>Στον υπολογιστή: iTunes και iloader</h4><p>Εγκατάστησε το <b>iTunes</b> από το <a href="https://www.apple.com/itunes/">apple.com/itunes</a> ή το Microsoft Store. Η εφαρμογή Apple Devices μόνη της δεν αρκεί. Μετά εγκατάστησε το <b>iloader</b> για Windows (το αρχείο <code>.msi</code>) από <a href="https://github.com/nab138/iloader/releases">τη σελίδα του στο GitHub</a>. Κατέβασέ το μόνο από εκεί ή από το iloader.app.</p></li>
+            <li><h4>Εγκατάσταση του SideStore</h4><p>Σύνδεσε το iPhone στον υπολογιστή, ξεκλείδωσέ το και πάτησε <b>Εμπιστοσύνη</b>. Στο iloader πάτα <b>Refresh</b> μέχρι να φανεί το κινητό και συνδέσου με το Apple ID σου, γράφοντας τον 6ψήφιο κωδικό που δείχνει το κινητό. Διάλεξε <b>SideStore (Stable)</b> και περίμενε το <b>SideStore Installed!</b></p></li>
+            <li><h4>Άφησε το SideStore να ανοίγει</h4><p>Στο iPhone άνοιξε <b>Ρυθμίσεις &gt; Γενικά &gt; VPN και διαχείριση συσκευής</b>, πάτησε το Apple ID σου και <b>Εμπιστοσύνη</b>. Ενεργοποίησε το <b>Ρυθμίσεις &gt; Απόρρητο και ασφάλεια &gt; Λειτουργία προγραμματιστή</b> (το κινητό κάνει επανεκκίνηση). Πάτα Connect στο LocalDevVPN, άνοιξε το SideStore, επίτρεψε ό,τι ζητήσει και συνδέσου από τις Ρυθμίσεις (Settings) του. Τώρα βγάζεις το καλώδιο.</p></li>
+            <li><h4>Εγκατάσταση του PocketLink</h4><p>Από το iPhone, πάτησε <b>Add PocketLink to SideStore</b> σε αυτή τη σελίδα. Ή στο SideStore άνοιξε <b>Sources</b>, πάτησε <b>+</b> και επικόλλησε τη διεύθυνση της πηγής πιο πάνω. Μετά άνοιξε <b>Browse</b>, βρες το <b>PocketLink</b> και πάτησε <b>Get</b>.</p></li>
+            <li><h4>Πρόσθεσε παιχνίδι και παίξε</h4><p>Πάτησε <b>Add a game</b> και διάλεξε ένα αρχείο <code>.gb</code>, <code>.gbc</code> ή <code>.gba</code> από τα Αρχεία. Για να περάσεις παιχνίδια από υπολογιστή, χρησιμοποίησε το iCloud Drive ή στείλ' τα στον εαυτό σου με email. Παιχνίδια και σωσίματα είναι στα Αρχεία, στο <b>Στο iPhone μου &gt; PocketLink</b>.</p></li>
+            <li><h4>Για να συνεχίσει να δουλεύει</h4><p>Οι εφαρμογές με δωρεάν Apple ID θέλουν ανανέωση κάθε 7 μέρες. Το SideStore το κάνει μόνο του όσο το LocalDevVPN είναι συνδεδεμένο· για σιγουριά άνοιγε το SideStore κάθε λίγες μέρες. Αν λήξει το ίδιο το SideStore, σύνδεσε ξανά τον υπολογιστή και επανάλαβε το βήμα 3. Παιχνίδια και σωσίματα μένουν στο κινητό.</p></li>
+          </ol>
+          <details class="more">
+            <summary>Αν κάτι δεν πάει καλά</summary>
+            <table class="keys">
+              <thead><tr><th scope="col">Πρόβλημα</th><th scope="col">Τι κάνεις</th></tr></thead>
+              <tbody>
+                <tr><th scope="row">Το iloader δεν βλέπει το iPhone</th><td>Εγκατάστησε το iTunes (όχι μόνο το Apple Devices), ξεκλείδωσε το κινητό, πάτα Εμπιστοσύνη και Refresh.</td></tr>
+                <tr><th scope="row">«Μη αξιόπιστος προγραμματιστής»</th><td>Κάνε Εμπιστοσύνη στο Apple ID σου στο VPN και διαχείριση συσκευής (βήμα 4).</td></tr>
+                <tr><th scope="row">Το SideStore δεν εγκαθιστά ή δεν ανανεώνει</th><td>Άνοιξε το LocalDevVPN, πάτα Connect και ξαναδοκίμασε.</td></tr>
+                <tr><th scope="row">Το PocketLink δεν ανοίγει μετά από μία εβδομάδα</th><td>Άνοιξε το SideStore και ανανέωσε το PocketLink στο My Apps.</td></tr>
+                <tr><th scope="row">Η σύνδεση λέει ότι οι εκδόσεις διαφέρουν</th><td>Ενημέρωσε το PocketLink στο My Apps του SideStore. Ο φίλος σου ενημερώνει κι αυτός.</td></tr>
+              </tbody>
+            </table>
+            <p class="small-link">Με δωρεάν Apple ID μπορείς να έχεις έως 3 εφαρμογές εγκατεστημένες έτσι (το SideStore μετράει ως μία) και έως 10 εγκαταστάσεις την εβδομάδα.</p>
+          </details>
         </div>
       </div>
     </div>

@@ -51,7 +51,7 @@
 
   // Hero button says exactly what it will do.
   const cta = document.getElementById("hero-cta");
-  const ctaText = { windows: "Get PocketLink for Windows", android: "Get PocketLink for Android", iphone: "See iPhone plans" };
+  const ctaText = { windows: "Get PocketLink for Windows", android: "Get PocketLink for Android", iphone: "Get PocketLink for iPhone" };
   if (mine && ctaText[mine]) {
     cta.textContent = ctaText[mine];
     cta.href = "#" + mine;
@@ -90,6 +90,30 @@
     });
   }
 
+  // ----- iPhone: SideStore source, guide language -----
+  const sourceUrl = "https://pocketlink.stamatasdim.workers.dev/updates/sidestore.json";
+  for (const el of document.querySelectorAll('[data-only="ios"]')) el.hidden = !isIOS;
+  for (const b of document.querySelectorAll("[data-copy-source]")) {
+    const label = b.textContent;
+    b.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(sourceUrl); b.textContent = "Source link copied"; }
+      catch { b.textContent = "Copy didn't work, select the link below"; }
+      setTimeout(() => { b.textContent = label; }, 2500);
+    });
+  }
+  const langButtons = [...document.querySelectorAll("[data-lang]")];
+  function showGuide(lang) {
+    for (const g of document.querySelectorAll("[data-guide]")) g.hidden = g.dataset.guide !== lang;
+    for (const b of langButtons) {
+      const on = b.dataset.lang === lang;
+      b.setAttribute("aria-pressed", String(on));
+      b.classList.toggle("btn-quiet", !on);
+    }
+  }
+  langButtons.forEach((b) => b.addEventListener("click", () => showGuide(b.dataset.lang)));
+  const greek = (navigator.languages || [navigator.language]).some((l) => /^el\b/i.test(l || ""));
+  showGuide(greek ? "el" : "en");
+
   // ----- Latest version and download sizes -----
   const mb = (n) => (n / 1048576).toFixed(n < 10 * 1048576 ? 1 : 0) + " MB";
   const setMeta = (key, text) => { for (const el of document.querySelectorAll(`[data-meta="${key}"]`)) el.textContent = text; };
@@ -106,6 +130,7 @@
       if (f["windows-x64"] && f["windows-arm64"])
         setMeta("windows", `${v}. ${mb(f["windows-x64"].size)} standard, ${mb(f["windows-arm64"].size)} Arm.`);
       if (f.android) setMeta("android", `${v}. ${mb(f.android.size)}.`);
+      if (f.ios) setMeta("ios", `${v}. ${mb(f.ios.size)}.`);
       // The Brick's first-install zip isn't in the update list; ask for its size.
       setMeta("trimui-brick", v);
       try {
