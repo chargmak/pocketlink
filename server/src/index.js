@@ -10,6 +10,11 @@
 //        -> 200 { sha256 } or 409 { current } when another device changed it first
 // Updates (public, no auth)
 //   GET  /updates/<path>                -> files from R2 under updates/ (manifest.json, builds)
+//   GET  /download/<platform>           -> latest install file for windows-x64, windows-arm64,
+//                                          android or trimui-brick, with a friendly file name
+//
+// Website: everything else that matches a file in ../site is served by Workers Static Assets
+// (see wrangler.toml) before this code runs.
 //
 // Link cable relay (public; the room code is the secret)
 //   POST /v1/link/rooms                 -> { code }               new room, open for 30 minutes
@@ -52,6 +57,8 @@ async function route(req, env) {
 
   if (p === "/v1/health") return json({ ok: true });
   if (p.startsWith("/updates/") && (m === "GET" || m === "HEAD")) return serveUpdate(p.slice(9), env);
+  const dm = p.match(/^\/download\/([a-z0-9-]+)$/);
+  if (dm && (m === "GET" || m === "HEAD")) return serveDownload(dm[1], m, env);
 
   if (p === "/v1/logs" && m === "POST") return putLog(req, env);
   const logm = p.match(/^\/v1\/logs\/([A-Za-z0-9]{6})$/);
@@ -250,6 +257,35 @@ async function putFile(req, group, kind, name, env) {
 }
 
 // ---------- updates ----------
+
+// What a person downloads to install each platform the first time.
+// The Brick gets a zip that unpacks to Apps/PocketLink on the SD card.
+const DOWNLOADS = {
+  "windows-x64": { file: "PocketLink-x64.exe", name: (v) => `PocketLink-${v}-x64.exe`, type: "application/vnd.microsoft.portable-executable" },
+  "windows-arm64": { file: "PocketLink-arm64.exe", name: (v) => `PocketLink-${v}-arm64.exe`, type: "application/vnd.microsoft.portable-executable" },
+  "android": { file: "PocketLink.apk", name: (v) => `PocketLink-${v}.apk`, type: "application/vnd.android.package-archive" },
+  "trimui-brick": { file: "PocketLink-Brick.zip", name: (v) => `PocketLink-Brick-${v}.zip`, type: "application/zip" },
+};
+
+async function serveDownload(platform, method, env) {
+  const d = DOWNLOADS[platform];
+  if (!d) throw new HttpError(404, "unknown platform");
+  const mo = await env.FILES.get("updates/manifest.json");
+  if (!mo) throw new HttpError(404, "no release yet");
+  const manifest = await mo.json();
+  const key = `updates/${manifest.build}/${d.file}`;
+  const o = method === "HEAD" ? await env.FILES.head(key) : await env.FILES.get(key);
+  if (!o) throw new HttpError(404, "not found");
+  return new Response(method === "HEAD" ? null : o.body, {
+    headers: {
+      "content-type": d.type,
+      "content-length": String(o.size),
+      "content-disposition": `attachment; filename="${d.name(manifest.version)}"`,
+      "cache-control": "no-cache",
+      "x-pocketlink-version": manifest.version,
+    },
+  });
+}
 
 async function serveUpdate(path, env) {
   if (!path || path.includes("..")) throw new HttpError(400, "bad path");

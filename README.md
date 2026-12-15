@@ -55,5 +55,6 @@ run's artifacts.
 
 - `src/core/` platform-independent wrapper around libmgba (shared with Android)
 - `src/app/` desktop app: SDL3 + Dear ImGui
+- `site/` download website, served by the sync server at its root (`/`); `/download/<platform>` always gives the latest install file
 - `tests/` headless core smoke test
 - `external/` mGBA 0.10.5, SDL 3.4, Dear ImGui (git submodules)

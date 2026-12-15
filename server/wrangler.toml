@@ -20,3 +20,8 @@ class_name = "LinkRoom"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["LinkRoom"]
+
+# The download website (site/). Files there are served first; any other path
+# (API, updates, downloads) goes to src/index.js.
+[assets]
+directory = "../site"

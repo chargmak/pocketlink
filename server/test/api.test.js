@@ -87,3 +87,17 @@ test("device logs", async () => {
   assert.equal((await call("/v1/logs/ZZZZZZ")).status, 404);
   assert.equal((await call("/v1/logs", { method: "POST", body: new Uint8Array(0) })).status, 400);
 });
+
+test("website and downloads", async () => {
+  const home = await fetch(BASE + "/");
+  assert.equal(home.status, 200);
+  assert.match(home.headers.get("content-type") || "", /text\/html/);
+  assert.match(await home.text(), /PocketLink/);
+  // API routes still reach the worker
+  assert.equal((await call("/v1/health")).status, 200);
+  assert.equal((await call("/download/playstation")).status, 404);
+  // A known platform either downloads (a release is published) or says there's none yet
+  const d = await fetch(BASE + "/download/android", { method: "HEAD" });
+  assert.ok(d.status === 200 || d.status === 404);
+  if (d.status === 200) assert.match(d.headers.get("content-disposition"), /PocketLink-.*\.apk/);
+});
