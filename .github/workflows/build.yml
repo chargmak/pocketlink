@@ -58,6 +58,11 @@ jobs:
           gradle-version: "8.12"
           # SDL's sample android-project ships a wrapper jar we don't use.
           validate-wrappers: false
+      - name: Compiler cache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: android
+          max-size: 500M
       - name: Signing key
         env:
           KEYSTORE_B64: ${{ secrets.PL_KEYSTORE_B64 }}
@@ -73,7 +78,11 @@ jobs:
             echo "::warning::No signing key secret; APK is debug-signed and can't update a previous install."
           fi
       - name: Build APK
-        run: gradle -p android assembleRelease --no-daemon
+        env:
+          PL_CCACHE: "1"
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: "1"
+        run: gradle -p android assembleRelease --no-daemon && ccache -s
       - name: Package
         run: |
           mkdir dist
@@ -183,11 +192,27 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - name: System packages (cached)
+        uses: awalsh128/cache-apt-pkgs-action@v1
+        with:
+          packages: ninja-build libasound2-dev qemu-user libc6-arm64-cross
+          version: brick-1
+      - name: Compiler cache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: brick
+          max-size: 500M
+      - name: Zig's own cache (its C library and C++ runtime builds)
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/zigenv
+            ~/.cache/zig
+          key: zig-0.17.1-${{ hashFiles('tools/brick/*') }}
+          restore-keys: zig-0.17.1-
       - name: Tools
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ninja-build libasound2-dev qemu-user libc6-arm64-cross ca-certificates
-          python3 -m venv /tmp/zigenv && /tmp/zigenv/bin/pip install --quiet ziglang==0.17.1
+          [ -x /tmp/zigenv/bin/python ] || (python3 -m venv /tmp/zigenv && /tmp/zigenv/bin/pip install --quiet ziglang==0.17.1)
           mkdir -p $HOME/bin
           printf '#!/bin/sh\nexec /tmp/zigenv/bin/python -m ziglang "$@"\n' > $HOME/bin/zig
           chmod +x $HOME/bin/zig
@@ -198,11 +223,14 @@ jobs:
           mkdir -p /tmp/alsa-include && cp -r /usr/include/alsa /tmp/alsa-include/
       - name: Build (arm64, glibc 2.23+)
         run: |
+          export CCACHE_COMPILERCHECK=content CCACHE_BASEDIR=$GITHUB_WORKSPACE
           ZIG=zig cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=tools/brick/toolchain.cmake \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
             -DPL_PLATFORM=brick -DPL_ALSA_INCLUDE=/tmp/alsa-include -DCMAKE_BUILD_TYPE=Release \
             -DPL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
             -DPL_VERSION=0.1.${{ github.run_number }} -DPL_BUILD=${{ github.run_number }}
           ZIG=zig ninja -C build pocketlink core_smoke link_test
+          ccache -s
           file build/pocketlink
           # Must not need a newer C library than the Brick has.
           if readelf -V -W build/pocketlink | grep -oE 'GLIBC_2\.[0-9]+' | sort -t. -k2 -n -u | tail -1 | \
