@@ -45,7 +45,7 @@ bool App::beginPage(const char* title, bool* open) {
 }
 
 bool App::closeTopPage() {
-    for (bool* p : {&showSync_, &showUpdate_, &showAbout_, &showDisplay_}) {
+    for (bool* p : {&showSync_, &showUpdate_, &showAbout_, &showDisplay_, &showLink_}) {
         if (*p) {
             *p = false;
             return true;
@@ -148,6 +148,7 @@ void App::drawMobileMenu() {
     stepper("speed", ("Speed " + std::to_string(fastSpeed_) + "x").c_str(), fastSpeed_, 2, 10, 1);
 
     ImGui::SeparatorText("More");
+    if (bigButton("Link with friends")) openLinkPage();
     if (core_.system() == System::GB && bigButton("Display")) showDisplay_ = true;
     if (bigButton(sync_->paired() ? "Save sync: on" : "Set up save sync")) showSync_ = true;
     if (update_ && bigButton(("Update to " + update_->version).c_str())) showUpdate_ = true;

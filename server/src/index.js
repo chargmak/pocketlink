@@ -306,7 +306,9 @@ export class LinkRoom {
   }
 
   players() {
+    // A socket that is closing still shows up here until it is gone.
     return this.state.getWebSockets()
+      .filter((ws) => ws.readyState === WebSocket.OPEN)
       .map((ws) => ws.deserializeAttachment())
       .filter((a) => a && typeof a.slot === "number");
   }

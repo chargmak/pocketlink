@@ -11,6 +11,7 @@
 #include "app/Paths.h"
 #include "app/TouchControls.h"
 #include "core/EmuCore.h"
+#include "link/LinkSession.h"
 #include "sync/SaveSync.h"
 #include "update/Updater.h"
 
@@ -54,6 +55,21 @@ private:
     void startUpdateCheck(bool manual);
     void pollUpdates();
     void drawUpdateWindow();
+    // Link cable (online play with friends)
+    bool linkPlaying() const { return link_.state() == LinkSession::State::Playing; }
+    bool linkBusy() const;  // connecting, in the lobby or sending files
+    bool hasScreen() const { return core_.loaded() || linkPlaying(); }
+    void openLinkPage();
+    void linkStart(bool host);
+    void pollLink();
+    void stepLink();
+    void writeLinkSave(bool backup);
+    void finishLink();
+    void cancelLink();
+    void drawLinkPage();
+    void drawLinkMenu();
+    void drawLinkStatus();
+    bool button(const char* label, float widthFrac = 1.0f);
     // Phone UI (full-screen pages instead of the PC menu bar and windows)
     bool beginPage(const char* title, bool* open);
     void drawMobileHome();
@@ -130,6 +146,17 @@ private:
     std::deque<std::string> recent_;
     std::string toast_;
     uint64_t toastUntil_ = 0;
+
+    LinkSession link_;
+    LinkSession::State linkPrev_ = LinkSession::State::Idle;
+    bool showLink_ = false;
+    bool linkConfirmLeave_ = false;
+    char linkCode_[8] = {};
+    char playerName_[25] = {};
+    std::string linkRomPath_, linkSavePath_, linkEnded_;
+    std::vector<uint8_t> linkLastSave_;
+    uint64_t linkNextSaveNs_ = 0;
+    uint64_t linkWaitSinceNs_ = 0;
 
     SDL_Mutex* pendingLock_ = nullptr;
     std::string pendingOpen_;

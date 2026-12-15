@@ -123,7 +123,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev
           cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
             -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_UNIX_CONSOLE_BUILD=ON
-          cmake --build build --target core_smoke save_apply sync_test update_test link_test --parallel
+          cmake --build build --target core_smoke save_apply sync_test update_test link_test link_session_test --parallel
       - name: Fetch public test ROMs
         run: |
           mkdir roms
@@ -152,6 +152,12 @@ jobs:
           (cd server && npx wrangler dev --local --port 8787 > /tmp/wrangler.log 2>&1 &)
           for i in $(seq 1 30); do curl -sf localhost:8787/v1/health && break; sleep 1; done
           ./build/sync_test http://localhost:8787
+      - name: Online link end-to-end test (relay, file exchange, lockstep play)
+        run: |
+          ./build/link_session_test http://localhost:8787 roms/link.gb
+          ./build/link_session_test http://localhost:8787 tests/link_gba.gba 2
+          ./build/link_session_test http://localhost:8787 tests/link_gba.gba 4
+          (cd server && BASE=http://localhost:8787 node --test test/link.test.js)
 
       - name: Update client test
         run: |

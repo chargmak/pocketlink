@@ -225,6 +225,7 @@ bool LinkEngine::start(const std::vector<LinkPlayerSetup>& setups, int64_t rtcEp
         // Everyone presses nothing until the delayed inputs start arriving.
         p->inputs.assign(static_cast<size_t>(inputDelay), 0);
     }
+    setAudioRate(audioRate_);
     return true;
 }
 
@@ -298,7 +299,7 @@ bool LinkEngine::advance() {
                     p.core->setVideoBuffer(p.core, reinterpret_cast<color_t*>(p.video.data()), w);
                 }
                 // Only the app reads the local player's sound; keep the others from filling up.
-                if (p.id != 0) {
+                if (p.id != audioPlayer_) {
                     for (int ch = 0; ch < 2; ++ch) blip_clear(p.core->getAudioChannel(p.core, ch));
                 }
             }
@@ -307,6 +308,27 @@ bool LinkEngine::advance() {
         any = true;
     }
     return any;
+}
+
+void LinkEngine::setAudioRate(int hz) {
+    audioRate_ = hz;
+    for (auto& p : players_) {
+        double clock = p->core->frequency(p->core);
+        for (int ch = 0; ch < 2; ++ch) blip_set_rates(p->core->getAudioChannel(p->core, ch), clock, hz);
+    }
+}
+
+size_t LinkEngine::readAudio(int16_t* out, size_t maxFrames) {
+    if (audioPlayer_ < 0 || audioPlayer_ >= playerCount()) return 0;
+    mCore* c = players_[audioPlayer_]->core;
+    blip_t* left = c->getAudioChannel(c, 0);
+    blip_t* right = c->getAudioChannel(c, 1);
+    int avail = blip_samples_avail(left) < blip_samples_avail(right) ? blip_samples_avail(left)
+                                                                       : blip_samples_avail(right);
+    size_t n = static_cast<size_t>(avail) < maxFrames ? static_cast<size_t>(avail) : maxFrames;
+    blip_read_samples(left, out, static_cast<int>(n), 1);
+    blip_read_samples(right, out + 1, static_cast<int>(n), 1);
+    return n;
 }
 
 bool LinkEngine::hashAt(int player, uint32_t frame, uint32_t* out) const {

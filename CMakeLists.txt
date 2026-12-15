@@ -46,9 +46,9 @@ endif()
 set(PL_SERVER_URL "https://pocketlink.stamatasdim.workers.dev" CACHE STRING "Default sync/update server, e.g. https://pocketlink.example.workers.dev")
 set(PL_VERSION "0.0.0-dev" CACHE STRING "App version shown to users (CI: 0.1.<run number>)")
 set(PL_BUILD "0" CACHE STRING "Build number used to compare updates (CI: run number)")
-add_library(pl_sync STATIC src/net/Http.cpp src/sync/Sha256.cpp src/sync/SaveSync.cpp src/update/Updater.cpp)
-
-
+add_library(pl_sync STATIC src/net/Http.cpp src/net/WebSocket.cpp src/sync/Sha256.cpp src/sync/SaveSync.cpp src/update/Updater.cpp)
+find_package(Threads REQUIRED)
+target_link_libraries(pl_sync PUBLIC Threads::Threads)
 target_include_directories(pl_sync PUBLIC src external)
 target_compile_definitions(pl_sync PUBLIC PL_SERVER_URL="${PL_SERVER_URL}" PL_VERSION="${PL_VERSION}" PL_BUILD=${PL_BUILD})
 if(WIN32)
@@ -65,10 +65,14 @@ else()
   endif()
 endif()
 
+# ---- Online link sessions (relay + lockstep engine) ----
+add_library(pl_link STATIC src/link/LinkSession.cpp)
+target_link_libraries(pl_link PUBLIC pl_core pl_sync)
+
 # ---- App ----
 set(PL_APP_SOURCES
   src/app/main.cpp src/app/App.cpp src/app/Input.cpp src/app/Paths.cpp src/app/TouchControls.cpp
-  src/app/MobileUi.cpp)
+  src/app/MobileUi.cpp src/app/LinkUi.cpp)
 if(ANDROID)
   # SDLActivity loads libmain.so and calls SDL_main.
   add_library(pocketlink SHARED ${PL_APP_SOURCES})
@@ -76,7 +80,7 @@ if(ANDROID)
 else()
   add_executable(pocketlink WIN32 ${PL_APP_SOURCES})
 endif()
-target_link_libraries(pocketlink PRIVATE pl_core pl_sync imgui SDL3::SDL3-static)
+target_link_libraries(pocketlink PRIVATE pl_core pl_sync pl_link imgui SDL3::SDL3-static)
 if(MSVC)
   target_compile_options(pocketlink PRIVATE /W4 /utf-8)
 else()
@@ -95,6 +99,8 @@ if(PL_BUILD_TESTS)
   target_link_libraries(sync_test PRIVATE pl_sync)
   add_executable(link_test tests/link_test.cpp)
   target_link_libraries(link_test PRIVATE pl_core)
+  add_executable(link_session_test tests/link_session_test.cpp)
+  target_link_libraries(link_session_test PRIVATE pl_link)
   add_executable(update_test tests/update_test.cpp)
   target_link_libraries(update_test PRIVATE pl_sync)
 endif()

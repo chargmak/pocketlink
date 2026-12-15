@@ -107,7 +107,7 @@ TouchControls::Action TouchControls::handleEvent(const SDL_Event& e, float W, fl
                 tapping_[e.tfinger.fingerID] = ActMenu;
                 return None;
             }
-            if (inside(x, y, ff_.x, ff_.y, ff_.r * 1.4f)) {
+            if (ffShown_ && inside(x, y, ff_.x, ff_.y, ff_.r * 1.4f)) {
                 tapping_[e.tfinger.fingerID] = ActFastForward;
                 return None;
             }
@@ -177,7 +177,7 @@ void TouchControls::draw(ImDrawList* dl, bool showLR) const {
     button(select_, "SEL", held & KeySelect);
     button(start_, "START", held & KeyStart);
     button(menu_, "=", false);
-    button(ff_, ">>", false);
+    if (ffShown_) button(ff_, ">>", false);
 }
 
 }  // namespace pl

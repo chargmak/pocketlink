@@ -1,0 +1,614 @@
+#include "link/LinkSession.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstring>
+
+#include <nlohmann/json.hpp>
+
+#include "net/Http.h"
+
+namespace pl {
+
+namespace {
+
+// Message types (first byte after the relay's target/sender byte).
+enum : uint8_t {
+    kHello = 1,   // u8 gba, u32 crc, u32 romSize, u32 saveSize, str title
+    kStart = 2,   // i64 epochMs, u8 delay, u8 n, u8 slots[n]
+    kFile = 3,    // u8 kind (0 rom, 1 save), u32 total, u32 offset, bytes
+    kInput = 4,   // u32 firstFrame, u8 count, u16 keys[count]
+    kHash = 5,    // u32 frame, u32 hash
+    kPing = 6,    // u64 t
+    kPong = 7,    // u64 t
+};
+constexpr uint8_t kAll = 255;
+constexpr size_t kChunk = 256 * 1024;
+
+uint64_t nowNs() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count());
+}
+
+struct Writer {
+    std::vector<uint8_t> b;
+    void u8(uint8_t v) { b.push_back(v); }
+    void u16(uint16_t v) { u8(v & 0xff), u8(v >> 8); }
+    void u32(uint32_t v) { u16(v & 0xffff), u16(v >> 16); }
+    void u64(uint64_t v) { u32(static_cast<uint32_t>(v)), u32(static_cast<uint32_t>(v >> 32)); }
+    void str(const std::string& s) {
+        u16(static_cast<uint16_t>(std::min<size_t>(s.size(), 200)));
+        b.insert(b.end(), s.begin(), s.begin() + std::min<size_t>(s.size(), 200));
+    }
+    void bytes(const uint8_t* p, size_t n) { b.insert(b.end(), p, p + n); }
+};
+
+struct Reader {
+    const std::vector<uint8_t>& b;
+    size_t pos;
+    bool ok = true;
+    bool need(size_t n) {
+        if (pos + n > b.size()) ok = false;
+        return ok;
+    }
+    uint8_t u8() { return need(1) ? b[pos++] : 0; }
+    uint16_t u16() { uint16_t lo = u8(); return static_cast<uint16_t>(lo | (u8() << 8)); }
+    uint32_t u32() { uint32_t lo = u16(); return lo | (static_cast<uint32_t>(u16()) << 16); }
+    uint64_t u64() { uint64_t lo = u32(); return lo | (static_cast<uint64_t>(u32()) << 32); }
+    std::string str() {
+        size_t n = u16();
+        if (!need(n)) return {};
+        std::string s(b.begin() + pos, b.begin() + pos + n);
+        pos += n;
+        return s;
+    }
+};
+
+std::string wsUrl(const std::string& server) {
+    std::string s = server;
+    while (!s.empty() && s.back() == '/') s.pop_back();
+    if (s.rfind("https://", 0) == 0) return "wss://" + s.substr(8);
+    if (s.rfind("http://", 0) == 0) return "ws://" + s.substr(7);
+    return s;
+}
+
+}  // namespace
+
+LinkSession::LinkSession() = default;
+
+LinkSession::~LinkSession() { leave(); }
+
+void LinkSession::host(const std::string& server, const std::string& name, int build, LinkGame game) {
+    leave();
+    game_ = std::move(game);
+    connectAsync(server, "", name, build, true);
+}
+
+void LinkSession::join(const std::string& server, const std::string& code, const std::string& name,
+                       int build, LinkGame game) {
+    leave();
+    game_ = std::move(game);
+    std::string c;
+    for (char ch : code) {
+        if (std::isalnum(static_cast<unsigned char>(ch))) c += static_cast<char>(std::toupper(ch));
+    }
+    connectAsync(server, c, name, build, false);
+}
+
+void LinkSession::connectAsync(const std::string& server, const std::string& code, const std::string& name,
+                               int build, bool create) {
+    state_ = State::Connecting;
+    error_.clear();
+    code_ = code;
+    connectDone_ = false;
+    ws_ = net::WebSocket::create();
+    net::WebSocket* ws = ws_.get();
+    connectThread_ = std::thread([this, ws, server, code, name, build, create] {
+        std::string err, roomCode = code;
+        if (create) {
+            net::Request req;
+            req.method = "POST";
+            req.url = server + "/v1/link/rooms";
+            net::Response r = net::send(req);
+            if (!r.ok()) {
+                err = r.status == 0 ? "Can't reach the server. Check your internet connection."
+                                    : "The server couldn't create a room (" + std::to_string(r.status) + ").";
+            } else {
+                try {
+                    roomCode = nlohmann::json::parse(r.text()).value("code", "");
+                } catch (...) {
+                }
+                if (roomCode.empty()) err = "The server sent an unexpected reply.";
+            }
+        }
+        if (err.empty() && roomCode.size() != 6) err = "Codes have 6 letters and numbers.";
+        if (err.empty()) {
+            std::string url = wsUrl(server) + "/v1/link/rooms/" + roomCode + "/ws?name=" + net::urlEncode(name) +
+                              "&build=" + std::to_string(build);
+            if (!ws->connect(url, &err) && err.empty()) err = "Couldn't connect.";
+        }
+        std::lock_guard<std::mutex> l(connectMu_);
+        connectError_ = err;
+        code_ = roomCode;
+        connectDone_ = true;
+    });
+}
+
+void LinkSession::leave() {
+    if (connectThread_.joinable()) connectThread_.join();
+    stopSender();
+    if (ws_) ws_->close();
+    ws_.reset();
+    engine_.stop();
+    state_ = State::Idle;
+    peers_.clear();
+    incoming_.clear();
+    earlyInputs_.clear();
+    remoteHashes_.clear();
+    order_.clear();
+    startPending_ = false;
+    helloSent_.clear();
+    mySlot_ = -1;
+    localPlayer_ = -1;
+    desynced_ = false;
+    waiting_ = false;
+    nextHashFrame_ = LinkEngine::kHashInterval;
+}
+
+void LinkSession::end(const std::string& why) {
+    if (state_ == State::Ended) return;
+    error_ = why;
+    state_ = State::Ended;
+    // Keep the engine so the app can still read the final save; stop the network.
+    if (ws_) ws_->close();
+}
+
+void LinkSession::sendBin(uint8_t target, uint8_t type, const std::vector<uint8_t>& payload) {
+    Out o{true, {}};
+    o.data.reserve(payload.size() + 2);
+    o.data.push_back(target);
+    o.data.push_back(type);
+    o.data.insert(o.data.end(), payload.begin(), payload.end());
+    {
+        std::lock_guard<std::mutex> l(sendMu_);
+        outbox_.push_back(std::move(o));
+    }
+    sendCv_.notify_one();
+}
+
+void LinkSession::sendTextMsg(const std::string& text) {
+    {
+        std::lock_guard<std::mutex> l(sendMu_);
+        outbox_.push_back(Out{false, std::vector<uint8_t>(text.begin(), text.end())});
+    }
+    sendCv_.notify_one();
+}
+
+void LinkSession::senderLoop() {
+    for (;;) {
+        Out o;
+        {
+            std::unique_lock<std::mutex> l(sendMu_);
+            sendCv_.wait(l, [&] { return senderStop_ || !outbox_.empty(); });
+            if (outbox_.empty()) return;  // stopping
+            o = std::move(outbox_.front());
+            outbox_.pop_front();
+        }
+        if (!ws_->send(o.data.data(), o.data.size(), o.binary)) return;
+    }
+}
+
+void LinkSession::stopSender() {
+    if (!sender_.joinable()) return;
+    {
+        std::lock_guard<std::mutex> l(sendMu_);
+        senderStop_ = true;
+        outbox_.clear();
+    }
+    sendCv_.notify_one();
+    if (ws_) ws_->close();  // unblocks a send stuck on a dead connection
+    sender_.join();
+    senderStop_ = false;
+}
+
+std::vector<LinkSession::Peer> LinkSession::peers() const {
+    std::vector<Peer> out;
+    for (const auto& [slot, p] : peers_) out.push_back(p);
+    return out;
+}
+
+int LinkSession::playerOf(int slot) const {
+    for (size_t i = 0; i < order_.size(); ++i) {
+        if (order_[i] == slot) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void LinkSession::sendHello(uint8_t target) {
+    Writer w;
+    w.u8(game_.gba ? 1 : 0);
+    w.u32(game_.crc);
+    w.u32(static_cast<uint32_t>(game_.rom.size()));
+    w.u32(static_cast<uint32_t>(game_.save.size()));
+    w.str(game_.title);
+    sendBin(target, kHello, w.b);
+}
+
+void LinkSession::update() {
+    if (state_ == State::Connecting) {
+        if (!connectDone_) return;
+        connectThread_.join();
+        std::string err;
+        {
+            std::lock_guard<std::mutex> l(connectMu_);
+            err = connectError_;
+        }
+        if (!err.empty()) {
+            end(err);
+            return;
+        }
+        state_ = State::Lobby;
+        sender_ = std::thread([this] { senderLoop(); });
+    }
+    if (state_ == State::Idle || state_ == State::Ended || !ws_) return;
+
+    net::WebSocket::Message m;
+    int handled = 0;
+    while (state_ != State::Ended && ws_->poll(&m)) {
+        if (m.binary) {
+            handleBinary(m.data);
+        } else {
+            handleText(m.text());
+        }
+        if (++handled > 2000) break;
+    }
+    if (state_ == State::Ended) return;
+    if (startPending_) {
+        bool all = true;
+        for (int slot : order_) all = all && peers_.count(slot) && peers_[slot].hasHello;
+        if (all) {
+            startPending_ = false;
+            beginTransfer();
+        }
+    }
+    if (!ws_->isOpen()) {
+        std::string e = ws_->error();
+        end(e.empty() || e == "connection lost" ? "The connection was lost." : e);
+        return;
+    }
+
+    // The host measures the round trip to everyone to pick the button delay.
+    if (state_ == State::Lobby && isHost()) {
+        uint64_t now = nowNs();
+        if (now >= nextPingNs_) {
+            nextPingNs_ = now + 1000000000ull;
+            Writer w;
+            w.u64(now);
+            sendBin(kAll, kPing, w.b);
+        }
+    }
+}
+
+void LinkSession::handleText(const std::string& s) {
+    nlohmann::json j;
+    try {
+        j = nlohmann::json::parse(s);
+    } catch (...) {
+        return;
+    }
+    std::string type = j.value("type", "");
+    if (type == "error") {
+        end(j.value("message", "The server closed the connection."));
+        return;
+    }
+    if (type != "welcome" && type != "players") return;
+    if (type == "welcome") mySlot_ = j.value("slot", -1);
+
+    std::map<int, Peer> now;
+    for (const auto& p : j.value("players", nlohmann::json::array())) {
+        int slot = p.value("slot", -1);
+        if (slot < 0) continue;
+        Peer peer;
+        auto old = peers_.find(slot);
+        if (old != peers_.end()) peer = old->second;
+        peer.slot = slot;
+        peer.name = p.value("name", "Player");
+        peer.build = p.value("build", 0);
+        if (slot == mySlot_) {
+            peer.hasHello = true;
+            peer.title = game_.title;
+            peer.gba = game_.gba;
+            peer.crc = game_.crc;
+            peer.romSize = static_cast<uint32_t>(game_.rom.size());
+            peer.saveSize = static_cast<uint32_t>(game_.save.size());
+            peer.pingMs = 0;
+        }
+        now[slot] = peer;
+    }
+    // Tell newcomers which game we have.
+    for (const auto& [slot, p] : now) {
+        if (slot != mySlot_ && !helloSent_.count(slot) && state_ == State::Lobby) {
+            helloSent_.insert(slot);
+            sendHello(static_cast<uint8_t>(slot));
+        }
+    }
+    // Someone in the game left: the session can't go on without their console.
+    if (state_ == State::Transferring || state_ == State::Playing) {
+        for (int slot : order_) {
+            if (!now.count(slot)) {
+                std::string who = peers_.count(slot) ? peers_[slot].name : "A player";
+                peers_ = now;
+                end(who + " left the session.");
+                return;
+            }
+        }
+    }
+    peers_ = now;
+}
+
+void LinkSession::handleBinary(const std::vector<uint8_t>& m) {
+    if (m.size() < 2) return;
+    int from = m[0];
+    uint8_t type = m[1];
+    Reader r{m, 2};
+    switch (type) {
+    case kHello: {
+        Peer& p = peers_[from];
+        p.slot = from;
+        p.gba = r.u8() != 0;
+        p.crc = r.u32();
+        p.romSize = r.u32();
+        p.saveSize = r.u32();
+        p.title = r.str();
+        p.hasHello = r.ok;
+        break;
+    }
+    case kPing: {
+        Writer w;
+        w.u64(r.u64());
+        if (r.ok) sendBin(static_cast<uint8_t>(from), kPong, w.b);
+        break;
+    }
+    case kPong: {
+        uint64_t t = r.u64();
+        if (r.ok && peers_.count(from)) {
+            int ms = static_cast<int>((nowNs() - t) / 1000000);
+            int& cur = peers_[from].pingMs;
+            cur = cur < 0 ? ms : (cur * 3 + ms) / 4;
+        }
+        break;
+    }
+    case kStart: {
+        if (state_ != State::Lobby || from != 0) break;
+        epochMs_ = static_cast<int64_t>(r.u64());
+        delay_ = r.u8();
+        int n = r.u8();
+        std::vector<int> order;
+        for (int i = 0; i < n; ++i) order.push_back(r.u8());
+        if (!r.ok) break;
+        order_ = order;
+        // Files may arrive before we know everyone's game: keep them.
+        incoming_.clear();
+        for (int slot : order_) if (slot != mySlot_) incoming_[slot] = Incoming{};
+        startPending_ = true;  // begins once we know everyone's game (see update)
+        break;
+    }
+    case kFile: {
+        auto it = incoming_.find(from);
+        if (it == incoming_.end()) break;
+        uint8_t kind = r.u8();
+        uint32_t total = r.u32();
+        uint32_t offset = r.u32();
+        if (!r.ok || total > (64u << 20)) break;
+        std::vector<uint8_t>& dst = kind == 0 ? it->second.rom : it->second.save;
+        uint32_t& got = kind == 0 ? it->second.romGot : it->second.saveGot;
+        if (dst.size() != total) dst.assign(total, 0);
+        size_t n = m.size() - r.pos;
+        if (offset + n > total) break;
+        std::memcpy(dst.data() + offset, m.data() + r.pos, n);
+        got += static_cast<uint32_t>(n);
+        maybeStartEngine();
+        break;
+    }
+    case kInput: {
+        int player = playerOf(from);
+        if (player < 0) break;
+        uint32_t first = r.u32();
+        int count = r.u8();
+        for (int i = 0; i < count && r.ok; ++i) {
+            uint16_t keys = r.u16();
+            if (!r.ok) break;
+            if (engine_.running()) {
+                if (first + i == engine_.inputsKnown(player)) engine_.addInput(player, first + i, keys);
+            } else {
+                earlyInputs_[player].emplace_back(first + i, keys);
+            }
+        }
+        break;
+    }
+    case kHash: {
+        int player = playerOf(from);
+        uint32_t frame = r.u32();
+        uint32_t hash = r.u32();
+        if (player >= 0 && r.ok) remoteHashes_[{player, frame}] = hash;
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+bool LinkSession::canStart(std::string* why) const {
+    auto say = [&](const char* s) {
+        if (why) *why = s;
+        return false;
+    };
+    if (state_ != State::Lobby || !isHost()) return say("");
+    if (peers_.size() < 2) return say("Waiting for players to join...");
+    for (const auto& [slot, p] : peers_) {
+        if (!p.hasHello) return say("Waiting for everyone's game...");
+        if (p.gba != game_.gba) {
+            return say("Game Boy and GBA games can't link together. Everyone needs a game from the same console.");
+        }
+    }
+    if (!game_.gba && peers_.size() > 2) return say("Game Boy games link 2 players.");
+    if (peers_.size() > 4) return say("Up to 4 players can link.");
+    if (why) why->clear();
+    return true;
+}
+
+void LinkSession::start() {
+    if (!canStart(nullptr)) return;
+    // Button delay: enough frames to cover the slowest connection, both ways
+    // through the relay, plus some room for jitter.
+    int worst = 0;
+    for (const auto& [slot, p] : peers_) worst = std::max(worst, p.pingMs);
+    int frames = static_cast<int>((worst + 30) / 16.7) + 2;
+    delay_ = std::clamp(frames, 3, 20);
+    epochMs_ = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                        std::chrono::system_clock::now().time_since_epoch())
+                                        .count());
+    order_.clear();
+    incoming_.clear();
+    for (const auto& [slot, p] : peers_) {
+        order_.push_back(slot);
+        if (slot != mySlot_) incoming_[slot] = Incoming{};
+    }
+
+    sendTextMsg("{\"type\":\"lock\"}");
+    Writer w;
+    w.u64(static_cast<uint64_t>(epochMs_));
+    w.u8(static_cast<uint8_t>(delay_));
+    w.u8(static_cast<uint8_t>(order_.size()));
+    for (int s : order_) w.u8(static_cast<uint8_t>(s));
+    sendBin(kAll, kStart, w.b);
+    beginTransfer();
+}
+
+void LinkSession::beginTransfer() {
+    if (playerOf(mySlot_) < 0) {
+        end("The game started without you.");
+        return;
+    }
+    state_ = State::Transferring;
+    for (int slot : order_) {
+        if (slot == mySlot_) continue;
+        incoming_[slot].needRom = peers_[slot].crc != game_.crc;
+    }
+    // Send my save to everyone, and my ROM to anyone with a different game.
+    auto sendFile = [&](uint8_t target, uint8_t kind, const std::vector<uint8_t>& data) {
+        uint32_t total = static_cast<uint32_t>(data.size());
+        for (size_t off = 0; off < data.size() || off == 0; off += kChunk) {
+            Writer w;
+            w.u8(kind);
+            w.u32(total);
+            w.u32(static_cast<uint32_t>(off));
+            size_t n = std::min(kChunk, data.size() - off);
+            w.bytes(data.data() + off, n);
+            sendBin(target, kFile, w.b);
+            if (data.empty()) break;
+        }
+    };
+    sendFile(kAll, 1, game_.save);
+    for (int slot : order_) {
+        if (slot != mySlot_ && peers_[slot].crc != game_.crc) sendFile(static_cast<uint8_t>(slot), 0, game_.rom);
+    }
+    maybeStartEngine();
+}
+
+float LinkSession::transferProgress() const {
+    uint64_t need = 0, got = 0;
+    for (const auto& [slot, in] : incoming_) {
+        auto p = peers_.find(slot);
+        if (p == peers_.end()) continue;
+        need += p->second.saveSize + (in.needRom ? p->second.romSize : 0);
+        got += in.saveGot + (in.needRom ? in.romGot : 0);
+    }
+    return need ? static_cast<float>(got) / static_cast<float>(need) : 1.0f;
+}
+
+void LinkSession::maybeStartEngine() {
+    if (state_ != State::Transferring) return;
+    for (const auto& [slot, in] : incoming_) {
+        const Peer& p = peers_[slot];
+        // An empty save still arrives as one empty chunk; mark it by size match.
+        if (in.save.size() != p.saveSize || in.saveGot < p.saveSize) return;
+        if (in.needRom && (in.rom.size() != p.romSize || in.romGot < p.romSize || p.romSize == 0)) return;
+    }
+    std::vector<LinkPlayerSetup> setups;
+    for (int slot : order_) {
+        LinkPlayerSetup s;
+        if (slot == mySlot_) {
+            s.rom = game_.rom;
+            s.save = game_.save;
+        } else {
+            Incoming& in = incoming_[slot];
+            s.rom = in.needRom ? std::move(in.rom) : game_.rom;
+            s.save = std::move(in.save);
+        }
+        setups.push_back(std::move(s));
+    }
+    incoming_.clear();
+    std::string err;
+    if (!engine_.start(setups, epochMs_, delay_, &err)) {
+        end("Couldn't start the game: " + err);
+        return;
+    }
+    localPlayer_ = playerOf(mySlot_);
+    engine_.setAudioPlayer(localPlayer_);
+    for (auto& [player, list] : earlyInputs_) {
+        for (auto& [frame, keys] : list) {
+            if (frame == engine_.inputsKnown(player)) engine_.addInput(player, frame, keys);
+        }
+    }
+    earlyInputs_.clear();
+    state_ = State::Playing;
+}
+
+void LinkSession::tick(uint16_t keys) {
+    if (state_ != State::Playing) return;
+    const int me = localPlayer_;
+    // Keep exactly `delay` frames of my buttons queued ahead of my console.
+    uint32_t next = engine_.inputsKnown(me);
+    if (next <= engine_.frame(me) + static_cast<uint32_t>(delay_)) {
+        engine_.addInput(me, next, keys);
+        Writer w;
+        w.u32(next);
+        w.u8(1);
+        w.u16(keys);
+        sendBin(kAll, kInput, w.b);
+    }
+    uint32_t before = engine_.frame(me);
+    engine_.advance();
+    waiting_ = engine_.frame(me) == before;
+
+    // Share my console's fingerprint and compare everyone else's.
+    uint32_t h;
+    while (engine_.frame(me) >= nextHashFrame_) {
+        if (engine_.hashAt(me, nextHashFrame_, &h)) {
+            Writer w;
+            w.u32(nextHashFrame_);
+            w.u32(h);
+            sendBin(kAll, kHash, w.b);
+        }
+        nextHashFrame_ += LinkEngine::kHashInterval;
+    }
+    for (auto it = remoteHashes_.begin(); it != remoteHashes_.end();) {
+        auto [player, frame] = it->first;
+        if (engine_.frame(player) < frame) {
+            ++it;
+            continue;
+        }
+        if (engine_.hashAt(player, frame, &h) && h != it->second) desynced_ = true;
+        it = remoteHashes_.erase(it);
+    }
+}
+
+std::vector<uint8_t> LinkSession::localSave() {
+    if (!engine_.running() || localPlayer_ < 0) return {};
+    return engine_.saveData(localPlayer_);
+}
+
+}  // namespace pl

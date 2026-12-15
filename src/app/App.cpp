@@ -12,6 +12,7 @@
 #include <fstream>
 
 #include "net/Http.h"
+#include "net/WebSocket.h"
 
 namespace pl {
 
@@ -41,6 +42,7 @@ bool App::init(int argc, char** argv) {
     }
     paths_ = AppPaths::create();
     net::initPlatform();
+    net::initWebSocketPlatform();
     sync_ = std::make_unique<SaveSync>(paths_.data + "sync.json");
     if (sync_->deviceName().empty()) {
         std::string def = SDL_GetPlatform();
@@ -101,6 +103,12 @@ bool App::init(int argc, char** argv) {
         showSync_ = p == "sync";
         showDisplay_ = p == "display";
         showAbout_ = p == "help";
+        if (p.rfind("link", 0) == 0) openLinkPage();
+        if (p == "link-host") linkStart(true);
+        if (p == "link-join" && SDL_getenv("PL_DEBUG_CODE")) {
+            SDL_strlcpy(linkCode_, SDL_getenv("PL_DEBUG_CODE"), sizeof(linkCode_));
+            linkStart(false);
+        }
     }
     if (const char* sz = SDL_getenv("PL_DEBUG_SIZE")) {
         int w = 0, h = 0;
@@ -110,6 +118,8 @@ bool App::init(int argc, char** argv) {
 }
 
 void App::shutdown() {
+    if (linkPlaying()) writeLinkSave(true);
+    link_.leave();
     if (core_.loaded()) core_.saveState(0);  // "resume" point for next time
     pushNow();
     core_.unload();
@@ -143,6 +153,7 @@ void App::run() {
         SDL_UnlockMutex(pendingLock_);
         if (!pending.empty()) openRom(pending);
 
+        pollLink();
         stepEmulation();
         pollSync();
         pollUpdates();
@@ -150,9 +161,11 @@ void App::run() {
 
         // Sleep until the next emulated frame is due.
         uint64_t now = SDL_GetTicksNS();
-        if (core_.loaded() && !paused_ && nextFrameNs_ > now) {
-            SDL_DelayPrecise(nextFrameNs_ - now);
-        } else if (!core_.loaded() || paused_) {
+        if (linkPlaying() || (core_.loaded() && !paused_)) {
+            if (nextFrameNs_ > now) SDL_DelayPrecise(nextFrameNs_ - now);
+        } else if (linkBusy()) {
+            SDL_Delay(5);  // keep the network moving
+        } else {
             SDL_Delay(16);
         }
     }
@@ -161,19 +174,21 @@ void App::run() {
 void App::handleEvent(const SDL_Event& e) {
     ImGui_ImplSDL3_ProcessEvent(&e);
     input_.handleEvent(e);
-    if (core_.loaded() && !ImGui::GetIO().WantCaptureMouse) {
+    if (hasScreen() && !ImGui::GetIO().WantCaptureMouse) {
         int w, h;
         SDL_GetWindowSize(window_, &w, &h);
         switch (touch_.handleEvent(e, float(w), float(h))) {
         case TouchControls::ActMenu: showMenu_ = !showMenu_; break;
-        case TouchControls::ActFastForward: fastForward_ = !fastForward_; break;
+        case TouchControls::ActFastForward:
+            if (!linkPlaying()) fastForward_ = !fastForward_;
+            break;
         default: break;
         }
     } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
         touch_.setVisible(false);
     }
     if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
-        if (!(mobile_ && closeTopPage()) && core_.loaded()) showMenu_ = !showMenu_;
+        if (!(mobile_ && closeTopPage()) && hasScreen()) showMenu_ = !showMenu_;
     }
     switch (e.type) {
     case SDL_EVENT_WILL_ENTER_BACKGROUND:
@@ -205,6 +220,9 @@ void App::handleEvent(const SDL_Event& e) {
 
 void App::handleHotkey(const SDL_KeyboardEvent& k) {
     if (k.repeat) return;
+    if (linkPlaying() && k.scancode != SDL_SCANCODE_ESCAPE && k.scancode != SDL_SCANCODE_AC_BACK &&
+        k.scancode != SDL_SCANCODE_F11)
+        return;  // no states, pausing or resets while linked: everyone plays in step
     const bool shift = (k.mod & SDL_KMOD_SHIFT) != 0;
     const bool ctrl = (k.mod & SDL_KMOD_CTRL) != 0;
     switch (k.scancode) {
@@ -212,7 +230,7 @@ void App::handleHotkey(const SDL_KeyboardEvent& k) {
     case SDL_SCANCODE_AC_BACK:
         if (mobile_) {
             // Back closes the open page first, then toggles the game menu.
-            if (!closeTopPage() && core_.loaded()) showMenu_ = !showMenu_;
+            if (!closeTopPage() && hasScreen()) showMenu_ = !showMenu_;
         } else {
             showMenu_ = !showMenu_;
         }
@@ -284,6 +302,10 @@ void App::openRom(const std::string& requested) {
 }
 
 void App::stepEmulation() {
+    if (linkPlaying()) {
+        stepLink();
+        return;
+    }
     if (!core_.loaded() || paused_ || conflict_) return;
     if (mobile_ && showMenu_) {  // the phone menu covers the game: hold it still
         nextFrameNs_ = SDL_GetTicksNS();
@@ -318,34 +340,40 @@ void App::pushAudio() {
 }
 
 void App::render() {
-    if (core_.loaded()) {
-        if (!screen_ || texW_ != core_.width() || texH_ != core_.height()) {
+    const bool linked = linkPlaying();
+    if (hasScreen()) {
+        const int lp = link_.localPlayer();
+        const unsigned w = linked ? link_.engine().width(lp) : core_.width();
+        const unsigned h = linked ? link_.engine().height(lp) : core_.height();
+        const uint32_t* pixels = linked ? link_.engine().pixels(lp) : core_.pixels();
+        if (!screen_ || texW_ != w || texH_ != h) {
             if (screen_) SDL_DestroyTexture(screen_);
-            texW_ = core_.width();
-            texH_ = core_.height();
+            texW_ = w;
+            texH_ = h;
             screen_ = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_XBGR8888,
                                         SDL_TEXTUREACCESS_STREAMING, texW_, texH_);
             SDL_SetTextureScaleMode(screen_, SDL_SCALEMODE_NEAREST);
         }
-        SDL_UpdateTexture(screen_, nullptr, core_.pixels(), static_cast<int>(texW_ * 4));
+        SDL_UpdateTexture(screen_, nullptr, pixels, static_cast<int>(texW_ * 4));
     }
 
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
     ImGui::NewFrame();
-    if (core_.loaded()) {
+    if (hasScreen()) {
         int ww, wh;
         SDL_GetWindowSize(window_, &ww, &wh);
-        float top = showMenu_ ? ImGui::GetFrameHeight() : 0.0f;
+        float top = (showMenu_ && !mobile_) ? ImGui::GetFrameHeight() : 0.0f;
+        touch_.setFastForwardShown(!linked);
         gameRect_ = touch_.layout(float(ww), float(wh), top, float(texW_), float(texH_));
-        touch_.draw(ImGui::GetBackgroundDrawList(), core_.system() == System::GBA);
+        touch_.draw(ImGui::GetBackgroundDrawList(), linked ? texW_ == 240 : core_.system() == System::GBA);
     }
     drawUi();
     ImGui::Render();
 
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);
-    if (core_.loaded() && screen_) {
+    if (hasScreen() && screen_) {
         int pw, ph, ww, wh;
         SDL_GetCurrentRenderOutputSize(renderer_, &pw, &ph);
         SDL_GetWindowSize(window_, &ww, &wh);
@@ -433,6 +461,18 @@ void App::drawUi() {
             }
             ImGui::EndMenu();
         }
+        if (ImGui::BeginMenu("Link")) {
+            if (linkPlaying()) {
+                if (ImGui::MenuItem("Session info...")) showLink_ = true;
+                if (ImGui::MenuItem("Leave link session")) {
+                    linkEnded_.clear();
+                    finishLink();
+                }
+            } else if (ImGui::MenuItem("Play online with friends...", nullptr, false, core_.loaded() || linkBusy())) {
+                openLinkPage();
+            }
+            ImGui::EndMenu();
+        }
         if (ImGui::BeginMenu("Help")) {
             if (ImGui::MenuItem("Controls & about")) showAbout_ = true;
             if (ImGui::MenuItem("Check for updates", nullptr, false, *updater::platformKey() != 0))
@@ -441,16 +481,22 @@ void App::drawUi() {
         }
         if (update_ && ImGui::MenuItem("Update available!")) showUpdate_ = true;
         if (!syncStatus_.empty()) ImGui::TextDisabled("  %s", syncStatus_.c_str());
-        if (core_.loaded() && paused_) ImGui::TextDisabled("  Paused");
+        if (linkPlaying()) ImGui::TextDisabled("  Linked (%s)", link_.code().c_str());
+        else if (core_.loaded() && paused_) ImGui::TextDisabled("  Paused");
         else if (fastForward_ || holdFast_) ImGui::TextDisabled("  >> %dx", fastSpeed_);
         ImGui::EndMainMenuBar();
     }
 
     if (mobile_) {
-        if (!core_.loaded()) drawMobileHome();
-        else if (showMenu_) drawMobileMenu();
+        if (linkPlaying()) {
+            if (showMenu_) drawLinkMenu();
+        } else if (!core_.loaded()) {
+            drawMobileHome();
+        } else if (showMenu_) {
+            drawMobileMenu();
+        }
         drawDisplayOptions();
-    } else if (!core_.loaded()) {
+    } else if (!hasScreen()) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y / 2),
                                 ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -477,6 +523,8 @@ void App::drawUi() {
         ImGui::End();
     }
 
+    drawLinkPage();
+    drawLinkStatus();
     drawSyncWindow();
     drawConflict();
     drawUpdateWindow();
@@ -569,6 +617,7 @@ void App::refreshLibrary() {
 
 void App::onBackground() {
     // Phones can kill a backgrounded app at any time: pause and keep a resume point.
+    if (linkPlaying()) writeLinkSave(false);
     if (core_.loaded()) {
         core_.saveState(0);
         pushNow();
@@ -593,7 +642,8 @@ void App::onForeground() {
 void App::debugScreenshot() {
     static const char* out = SDL_getenv("PL_DEBUG_SHOT");
     static int frames = 0;
-    if (!out || ++frames != 90) return;
+    static int at = SDL_getenv("PL_DEBUG_SHOT_FRAME") ? SDL_atoi(SDL_getenv("PL_DEBUG_SHOT_FRAME")) : 90;
+    if (!out || ++frames != at) return;
     if (SDL_Surface* shot = SDL_RenderReadPixels(renderer_, nullptr)) {
         SDL_SaveBMP(shot, out);
         SDL_DestroySurface(shot);
@@ -927,6 +977,7 @@ void App::loadSettings() {
         if (k == "scale") scale_ = std::clamp(std::atoi(v.c_str()), 1, 6);
         else if (k == "integerScale") integerScale_ = v == "1";
         else if (k == "sgbBorder") core_.setSgbBorder(v == "1");
+        else if (k == "playerName") SDL_strlcpy(playerName_, v.c_str(), sizeof(playerName_));
         else if (k == "fastSpeed") fastSpeed_ = std::clamp(std::atoi(v.c_str()), 2, 10);
         else if (k == "recent" && recent_.size() < kMaxRecent) recent_.push_back(v);
     }
@@ -938,6 +989,7 @@ void App::saveSettings() {
     out << "integerScale=" << (integerScale_ ? 1 : 0) << "\n";
     out << "sgbBorder=" << (core_.sgbBorder() ? 1 : 0) << "\n";
     out << "fastSpeed=" << fastSpeed_ << "\n";
+    if (playerName_[0]) out << "playerName=" << playerName_ << "\n";
     for (const auto& r : recent_) out << "recent=" << r << "\n";
 }
 

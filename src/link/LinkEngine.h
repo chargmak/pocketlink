@@ -53,6 +53,11 @@ public:
     unsigned width(int player) const;
     unsigned height(int player) const;
 
+    // Sound comes from one console (the local player's); the others are muted.
+    void setAudioPlayer(int player) { audioPlayer_ = player; }
+    void setAudioRate(int hz);
+    size_t readAudio(int16_t* out, size_t maxFrames);  // interleaved stereo
+
     // Battery save of a player's console right now.
     std::vector<uint8_t> saveData(int player);
     // Cheap fingerprint of a console's RAM, to detect devices drifting apart.
@@ -68,6 +73,8 @@ public:
 private:
     std::vector<std::unique_ptr<Player>> players_;
     std::unique_ptr<Impl> impl_;
+    int audioPlayer_ = 0;
+    int audioRate_ = 48000;
 };
 
 }  // namespace pl
