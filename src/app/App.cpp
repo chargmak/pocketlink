@@ -326,7 +326,7 @@ void App::render() {
         const float px = ww > 0 ? float(pw) / ww : 1.0f;  // points -> pixels
         Rect g = gameRect_;
         float s = g.w / float(texW_);
-        if (integerScale_ && !touch_.visible() && s * px >= 1.0f) {
+        if (integerScale_ && !mobile_ && !touch_.visible() && s * px >= 1.0f) {
             float si = std::floor(s * px) / px;  // whole device pixels per console pixel
             float cx = g.x + g.w / 2, cy = g.y + g.h / 2;
             g = {cx - texW_ * si / 2, cy - texH_ * si / 2, texW_ * si, texH_ * si};
@@ -382,14 +382,16 @@ void App::drawUi() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("View")) {
-            for (int s = 1; s <= 6; ++s) {
-                std::string label = std::to_string(s) + "x";
-                if (ImGui::MenuItem(label.c_str(), nullptr, scale_ == s)) {
-                    scale_ = s;
-                    resizeWindowToScale();
+            if (!mobile_) {  // window size and pixel-exact scaling don't apply to phones
+                for (int s = 1; s <= 6; ++s) {
+                    std::string label = std::to_string(s) + "x";
+                    if (ImGui::MenuItem(label.c_str(), nullptr, scale_ == s)) {
+                        scale_ = s;
+                        resizeWindowToScale();
+                    }
                 }
+                ImGui::MenuItem("Integer scaling", nullptr, &integerScale_);
             }
-            ImGui::MenuItem("Integer scaling", nullptr, &integerScale_);
             bool border = core_.sgbBorder();
             if (ImGui::MenuItem("Super Game Boy border", nullptr, &border)) {
                 core_.setSgbBorder(border);
