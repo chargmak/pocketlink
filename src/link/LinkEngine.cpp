@@ -268,11 +268,17 @@ bool LinkEngine::advance() {
     bool any = false;
     for (int guard = 0; guard < 1000000; ++guard) {
         bool progressed = false;
+        // The order the consoles run in must never depend on when buttons
+        // arrive (mGBA's link timing depends on that order). So a round runs
+        // only once every console that's about to start a frame has its
+        // buttons; otherwise nobody moves until they come in.
+        for (auto& pp : players_) {
+            if (pp->awake && pp->needKeys && pp->frame >= inputsKnown(pp->id)) return any;
+        }
         for (auto& pp : players_) {
             Player& p = *pp;
             if (!p.awake) continue;
             if (p.needKeys) {
-                if (p.frame >= inputsKnown(p.id)) continue;
                 // Drop inputs we no longer need.
                 while (p.inputBase < p.frame && !p.inputs.empty()) {
                     p.inputs.pop_front();

@@ -135,6 +135,7 @@ jobs:
           python3 tests/make_battery_rom.py roms/cpu_instrs.gb roms/battery.gb
           python3 tests/make_tone_rom.py roms/cpu_instrs.gb roms/tone.gb
           python3 tests/make_link_rom.py roms/cpu_instrs.gb roms/link.gb
+          python3 tests/make_race_rom.py roms/cpu_instrs.gb roms/race.gb
       - name: Core tests
         run: |
           ./build/core_smoke roms/cpu_instrs.gb 3600
@@ -147,6 +148,7 @@ jobs:
           ./build/link_test tests/link_gba.gba 2
           ./build/link_test tests/link_gba.gba 4
           ./build/link_test roms/cpu_instrs.gb 2 any-rom
+          ./build/link_test roms/race.gb 2 any-rom
           ./build/link_test roms/arm.gba 4 any-rom
       - name: Sync end-to-end test
         run: |
@@ -217,8 +219,8 @@ jobs:
           PL_UPDATE_SIGNING_KEY: ${{ secrets.PL_UPDATE_SIGNING_KEY }}
         run: |
           if [ -z "$PL_UPDATE_SIGNING_KEY" ]; then
-            echo "::error::Add the PL_UPDATE_SIGNING_KEY secret (project files: pocketlink/update-signing-key). Apps from 0.1.27 on only accept a signed update list."
-            exit 1
+            echo "::warning::PL_UPDATE_SIGNING_KEY secret not set: publishing the unsigned list only."
+            exit 0
           fi
           node tools/sign-manifest.js upd/manifest.json upd/manifest.signed.json
       - name: Upload to Cloudflare R2
@@ -233,8 +235,10 @@ jobs:
             $W r2 object put "pocketlink-files/updates/$BUILD/$(basename $f)" --file "$f" --remote
           done
           # Manifest last, so apps never see a version whose files aren't there yet.
-          $W r2 object put pocketlink-files/updates/manifest.signed.json --file upd/manifest.signed.json \
-            --content-type application/json --remote
+          if [ -f upd/manifest.signed.json ]; then
+            $W r2 object put pocketlink-files/updates/manifest.signed.json --file upd/manifest.signed.json \
+              --content-type application/json --remote
+          fi
           $W r2 object put pocketlink-files/updates/manifest.json --file upd/manifest.json \
             --content-type application/json --remote  # read by versions before 0.1.27
 

@@ -33,10 +33,17 @@ int main(int argc, char** argv) {
     if (rom.empty()) return fail("can't read ROM");
 
     const int kFrames = 600, kDelay = 4;
-    auto keysFor = [](int player, int frame) -> uint16_t {
+    const bool anyRom = argc > 3 && std::string(argv[3]) == "any-rom";
+    auto keysFor = [&](int player, int frame) -> uint16_t {
         if (frame < 10) return 0;
+        if (anyRom) {  // pseudo-random buttons, so button-dependent timing gets exercised
+            uint32_t h = static_cast<uint32_t>(frame) * 2654435761u ^ static_cast<uint32_t>(player + 1) * 40503u;
+            h ^= h >> 13;
+            return static_cast<uint16_t>((h & 0x0F) | ((h >> 4) & 0xF0));
+        }
         return player == 0 ? 0x01 /* A: master */ : 0x02 /* B: slave */;
     };
+    const int kExtra = 240;  // consoles waiting on each other can sit a few frames apart
     std::vector<LinkPlayerSetup> setup(n);
     for (auto& s : setup) s.rom = rom;
 
@@ -45,7 +52,7 @@ int main(int argc, char** argv) {
     if (!a.start(setup, 1700000000000LL, kDelay, &err)) return fail(err.c_str());
     if (!b.start(setup, 1700000000000LL, kDelay, &err)) return fail(err.c_str());
 
-    for (int fr = kDelay; fr < kFrames + kDelay; ++fr)
+    for (int fr = kDelay; fr < kFrames + kDelay + kExtra; ++fr)
         for (int p = 0; p < n; ++p) a.addInput(p, fr, keysFor(p, fr - kDelay));
     a.advance();
 
@@ -59,19 +66,53 @@ int main(int argc, char** argv) {
     while (!doneB()) {
         for (int p = 0; p < n; ++p) {  // inputs trickle in unevenly per player
             int n = std::uniform_int_distribution<int>(0, 6)(rng);
-            for (int i = 0; i < n && sent[p] < kFrames + kDelay; ++i, ++sent[p])
+            for (int i = 0; i < n && sent[p] < kFrames + kDelay + kExtra; ++i, ++sent[p])
                 b.addInput(p, sent[p], keysFor(p, sent[p] - kDelay));
         }
         b.advance();
+    }
+
+    // Devices C and D: like two real players, each gets its own buttons
+    // right away and everyone else's late and in bursts.
+    LinkEngine c, d;
+    if (!c.start(setup, 1700000000000LL, kDelay, &err)) return fail(err.c_str());
+    if (!d.start(setup, 1700000000000LL, kDelay, &err)) return fail(err.c_str());
+    for (int dev = 0; dev < 2; ++dev) {
+        LinkEngine& e = dev == 0 ? c : d;
+        const int local = dev == 0 ? 0 : n - 1;
+        std::vector<int> fed(n, kDelay);
+        std::mt19937 r2(7 + dev);
+        auto doneE = [&] {
+            for (int p = 0; p < n; ++p)
+                if (e.frame(p) < static_cast<uint32_t>(kFrames)) return false;
+            return true;
+        };
+        for (int guard = 0; !doneE() && guard < 200000; ++guard) {
+            const int lf = static_cast<int>(e.frame(local));
+            while (fed[local] <= lf + kDelay && fed[local] < kFrames + kDelay + kExtra) {
+                e.addInput(local, fed[local], keysFor(local, fed[local] - kDelay));
+                ++fed[local];
+            }
+            for (int p = 0; p < n; ++p) {
+                if (p == local || std::uniform_int_distribution<int>(0, 3)(r2)) continue;
+                int burst = std::uniform_int_distribution<int>(1, 9)(r2);
+                for (int i = 0; i < burst && fed[p] < kFrames + kDelay + kExtra; ++i, ++fed[p])
+                    e.addInput(p, fed[p], keysFor(p, fed[p] - kDelay));
+            }
+            e.advance();
+        }
+        if (!doneE()) return fail("device stalled");
     }
 
     for (int p = 0; p < n; ++p) {
         int compared = 0;
         for (uint32_t fr = LinkEngine::kHashInterval; fr <= kFrames; fr += LinkEngine::kHashInterval) {
             uint32_t ha, hb;
-            if (!a.hashAt(p, fr, &ha) || !b.hashAt(p, fr, &hb)) return fail("missing RAM fingerprint");
-            if (ha != hb) {
-                std::fprintf(stderr, "player %d frame %u: %08x vs %08x\n", p + 1, fr, ha, hb);
+            uint32_t hc, hd;
+            if (!a.hashAt(p, fr, &ha) || !b.hashAt(p, fr, &hb) || !c.hashAt(p, fr, &hc) || !d.hashAt(p, fr, &hd))
+                return fail("missing RAM fingerprint");
+            if (ha != hb || ha != hc || ha != hd) {
+                std::fprintf(stderr, "player %d frame %u: %08x %08x %08x %08x\n", p + 1, fr, ha, hb, hc, hd);
                 return fail("devices drifted apart");
             }
             ++compared;
@@ -81,7 +122,7 @@ int main(int argc, char** argv) {
     for (int p = 0; p < n; ++p) {
         std::printf("player %d: device A at frame %u, device B at frame %u\n", p + 1, a.frame(p), b.frame(p));
     }
-    if (argc > 3 && std::string(argv[3]) == "any-rom") {
+    if (anyRom) {
         // identical fingerprints are all we check
     } else if (a.core(0)->platform(a.core(0)) == mPLATFORM_GBA) {
         // Each record: SIOMULTI0-3. Parent data has 0x1000 set, children 0x2000, absent players 0xFFFF.
