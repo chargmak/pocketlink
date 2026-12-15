@@ -131,11 +131,13 @@ jobs:
           curl -sSfL -o roms/arm.gba https://raw.githubusercontent.com/jsmolka/gba-tests/master/arm/arm.gba
           # Same ROM with a battery-backed cartridge header, to exercise saves
           python3 tests/make_battery_rom.py roms/cpu_instrs.gb roms/battery.gb
+          python3 tests/make_tone_rom.py roms/cpu_instrs.gb roms/tone.gb
       - name: Core tests
         run: |
           ./build/core_smoke roms/cpu_instrs.gb 3600
           ./build/core_smoke roms/arm.gba 120
           ./build/save_apply roms/battery.gb
+          PL_EXPECT_SOUND=1 ./build/core_smoke roms/tone.gb 120
       - name: Sync end-to-end test
         run: |
           cd server && (npm ci || npm install) && cd ..

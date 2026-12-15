@@ -58,6 +58,9 @@ bool EmuCore::load(const std::string& romPath, const CorePaths& paths, std::stri
     mCoreConfigSetDefaultValue(&core->config, "savegamePath", paths.saveDir.c_str());
     mCoreConfigSetDefaultValue(&core->config, "savestatePath", paths.stateDir.c_str());
     mCoreConfigSetDefaultIntValue(&core->config, "audioBuffers", (int) kAudioBufferSamples);
+    // mGBA's own frontends set this in their config file; without it the
+    // core's master volume stays 0 and every game is silent.
+    mCoreConfigSetDefaultIntValue(&core->config, "volume", 0x100);
     bool anyBios = false;
     auto setBios = [&](const char* key, const std::string& path) {
         if (!path.empty()) {

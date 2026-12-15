@@ -8,6 +8,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <set>
+#include <algorithm>
+#include <cmath>
 
 using namespace pl;
 
@@ -35,11 +37,16 @@ int main(int argc, char** argv) {
 
     core.setAudioRate(48000);
     size_t audioFrames = 0;
+    int peak = 0;
     int16_t buf[8192];
     for (int i = 0; i < frames; ++i) {
         core.runFrame();
-        audioFrames += core.readAudio(buf, 4096);
+        size_t got = core.readAudio(buf, 4096);
+        for (size_t s = 0; s < got * 2; ++s) peak = std::max(peak, std::abs(int(buf[s])));
+        audioFrames += got;
     }
+    std::printf("audio peak amplitude: %d\n", peak);
+    if (std::getenv("PL_EXPECT_SOUND") && peak < 1000) return fail("no sound (emulator volume is zero?)");
     double seconds = frames / core.fps();
     std::printf("ran %d frames (%.1f s emulated), audio frames=%zu (%.0f Hz)\n", frames, seconds,
                 audioFrames, audioFrames / seconds);

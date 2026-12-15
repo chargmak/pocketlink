@@ -222,6 +222,7 @@ void App::loadState() {
 }
 
 void App::toggleFullscreen() {
+    if (mobile_) return;
     bool fs = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
     SDL_SetWindowFullscreen(window_, !fs);
 }
@@ -387,8 +388,11 @@ void App::drawUi() {
                 }
             }
             ImGui::MenuItem("Integer scaling", nullptr, &integerScale_);
-            if (ImGui::MenuItem("Fullscreen", "F11")) toggleFullscreen();
-            ImGui::MenuItem("Hide menu", "Esc", false, false);
+            if (!mobile_) {  // phones always run fullscreen
+                bool fs = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+                if (ImGui::MenuItem("Fullscreen", "F11", fs)) toggleFullscreen();
+                ImGui::MenuItem("Hide menu", "Esc", false, false);
+            }
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Help")) {
