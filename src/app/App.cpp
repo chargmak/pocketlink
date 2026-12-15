@@ -340,9 +340,11 @@ void App::render() {
 }
 
 void App::drawUi() {
+    // Keyboard shortcut hints only make sense on PC.
+    auto key = [this](const char* k) -> const char* { return mobile_ ? nullptr : k; };
     if (showMenu_ && ImGui::BeginMainMenuBar()) {
         if (ImGui::BeginMenu("File")) {
-            if (ImGui::MenuItem("Open ROM...", "Ctrl+O")) showOpenDialog();
+            if (ImGui::MenuItem("Open ROM...", key("Ctrl+O"))) showOpenDialog();
             if (ImGui::BeginMenu("Recent", !recent_.empty())) {
                 for (const auto& r : recent_) {
                     if (ImGui::MenuItem(fileName(r).c_str())) requestOpen(r);
@@ -358,15 +360,15 @@ void App::drawUi() {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Emulation", core_.loaded())) {
-            ImGui::MenuItem("Pause", "Ctrl+P", &paused_);
-            if (ImGui::MenuItem("Reset", "Ctrl+R")) core_.reset();
-            ImGui::MenuItem("Fast-forward", "Tab (hold)", &fastForward_);
+            ImGui::MenuItem("Pause", key("Ctrl+P"), &paused_);
+            if (ImGui::MenuItem("Reset", key("Ctrl+R"))) core_.reset();
+            ImGui::MenuItem("Fast-forward", key("Tab (hold)"), &fastForward_);
             ImGui::SliderInt("FF speed", &fastSpeed_, 2, 10, "%dx");
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("State", core_.loaded())) {
-            if (ImGui::MenuItem("Save state", "F5")) saveState();
-            if (ImGui::MenuItem("Load state", "F8")) loadState();
+            if (ImGui::MenuItem("Save state", key("F5"))) saveState();
+            if (ImGui::MenuItem("Load state", key("F8"))) loadState();
             if (ImGui::MenuItem("Resume last session")) {
                 if (core_.loadState(0)) toast("Resumed");
                 else toast("No saved session for this game");
@@ -375,7 +377,7 @@ void App::drawUi() {
             for (int i = 1; i <= 9; ++i) {
                 std::string label = "Slot " + std::to_string(i);
                 std::string sc = "Shift+" + std::to_string(i);
-                if (ImGui::MenuItem(label.c_str(), sc.c_str(), stateSlot_ == i)) stateSlot_ = i;
+                if (ImGui::MenuItem(label.c_str(), key(sc.c_str()), stateSlot_ == i)) stateSlot_ = i;
             }
             ImGui::EndMenu();
         }
@@ -446,12 +448,18 @@ void App::drawUi() {
 
     if (showAbout_) {
         ImGui::Begin("Controls & about", &showAbout_, ImGuiWindowFlags_AlwaysAutoResize);
-        ImGui::Text("Keyboard: arrows = D-pad, X = A, Z = B, A = L, S = R");
-        ImGui::Text("          Enter = Start, Backspace = Select");
-        ImGui::Text("Gamepad:  Nintendo layout by position, R3 toggles fast-forward");
-        ImGui::Separator();
-        ImGui::Text("Tab hold = fast-forward   F5 / F8 = save / load state");
-        ImGui::Text("Shift+1..9 = pick state slot   F11 = fullscreen   Esc = menu");
+        if (mobile_) {
+            ImGui::Text("Touch: on-screen buttons, = opens the menu, >> fast-forward");
+            ImGui::Text("Back button: show / hide the menu");
+            ImGui::Text("Controller: Game Boy layout by position (right = A, bottom = B)");
+        } else {
+            ImGui::Text("Keyboard: arrows = D-pad, X = A, Z = B, A = L, S = R");
+            ImGui::Text("          Enter = Start, Backspace = Select");
+            ImGui::Text("Gamepad:  Nintendo layout by position, R3 toggles fast-forward");
+            ImGui::Separator();
+            ImGui::Text("Tab hold = fast-forward   F5 / F8 = save / load state");
+            ImGui::Text("Shift+1..9 = pick state slot   F11 = fullscreen   Esc = menu");
+        }
         ImGui::Separator();
         ImGui::TextWrapped("Saves: %s", paths_.saves.c_str());
         ImGui::TextWrapped("Optional BIOS files go in: %s (gba_bios.bin, gb_bios.bin, gbc_bios.bin)",
