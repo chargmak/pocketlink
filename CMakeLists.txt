@@ -43,7 +43,7 @@ if(WIN32)
 endif()
 
 # ---- Networking + save sync (shared by all platforms) ----
-set(PL_SERVER_URL "" CACHE STRING "Default sync/update server, e.g. https://pocketlink.example.workers.dev")
+set(PL_SERVER_URL "https://pocketlink.stamatasdim.workers.dev" CACHE STRING "Default sync/update server, e.g. https://pocketlink.example.workers.dev")
 add_library(pl_sync STATIC src/net/Http.cpp src/sync/Sha256.cpp src/sync/SaveSync.cpp)
 target_include_directories(pl_sync PUBLIC src external)
 target_compile_definitions(pl_sync PUBLIC PL_SERVER_URL="${PL_SERVER_URL}")
