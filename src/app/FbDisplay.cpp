@@ -78,9 +78,52 @@ bool FbDisplay::open(const char* device, std::string* error) {
     int w = rotate_ ? yres_ : xres_, h = rotate_ ? xres_ : yres_;
     surface_ = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_XRGB8888);
     if (!surface_) return fail("out of memory");
+    benchmark();
     SDL_Log("Screen %s: %dx%d, %d bpp (r%d g%d b%d), stride %d, %d page(s)%s", device, xres_, yres_, bpp_, rOff_,
             gOff_, bOff_, stride_, pages_, rotate_ ? ", rotated" : "");
     return true;
+}
+
+// Some screens are mapped uncached, so storing into the mapping is slow; the
+// kernel's own write() can be much faster. Time both once on a blank screen
+// and use the faster one (PL_FB_WRITE=0/1 forces a choice).
+void FbDisplay::benchmark() {
+    const size_t len = static_cast<size_t>(stride_) * yres_;
+    const size_t off = static_cast<size_t>(target()) * len;
+    std::vector<uint8_t> zero(len, 0);
+    auto time = [&](bool viaWrite) {
+        uint64_t best = UINT64_MAX;
+        for (int i = 0; i < 3; ++i) {
+            const uint64_t t0 = SDL_GetTicksNS();
+            if (viaWrite) {
+                if (pwrite(fd_, zero.data(), len, static_cast<off_t>(off)) != static_cast<ssize_t>(len)) return UINT64_MAX;
+            } else {
+                std::memset(map_ + off, 0, len);
+            }
+            best = std::min(best, SDL_GetTicksNS() - t0);
+        }
+        return best;
+    };
+    const uint64_t mapNs = time(false), writeNs = time(true);
+    useWrite_ = writeNs < mapNs * 2 / 3;
+    if (const char* e = std::getenv("PL_FB_WRITE")) useWrite_ = e[0] == '1' && writeNs != UINT64_MAX;
+    auto mbps = [&](uint64_t ns) { return ns == UINT64_MAX || ns == 0 ? 0.0 : len / 1e6 / (ns / 1e9); };
+    SDL_Log("Screen speed: mapped %.0f MB/s, write() %.0f MB/s, using %s", mbps(mapNs), mbps(writeNs),
+            useWrite_ ? "write()" : "the mapping");
+}
+
+void FbDisplay::put(size_t offset, const void* src, size_t len) {
+    bytes_ += len;
+    if (useWrite_ && pwrite(fd_, src, len, static_cast<off_t>(offset)) == static_cast<ssize_t>(len)) return;
+    std::memcpy(map_ + offset, src, len);
+}
+
+void FbDisplay::takeStats(uint64_t* copyNs, uint64_t* flipNs, uint64_t* frames, uint64_t* bytes) {
+    *copyNs = copyNs_;
+    *flipNs = flipNs_;
+    *frames = frames_;
+    *bytes = bytes_;
+    copyNs_ = flipNs_ = frames_ = bytes_ = 0;
 }
 
 void FbDisplay::flip(int target) {
@@ -100,10 +143,14 @@ bool FbDisplay::blitGame(const uint32_t* pixels, int w, int h) {
     const int ox = (xres_ - w * scale) / 2, oy = (yres_ - h * scale) / 2;
     const int t = target();
     uint8_t* page = map_ + static_cast<size_t>(t) * yres_ * stride_;
+    const uint64_t t0 = SDL_GetTicksNS();
+    bool all = pages_ > 1;  // with two pages each one is a frame behind: redraw everything
     if (w != lastW_ || h != lastH_) {
         lastW_ = w;
         lastH_ = h;
         clearPages_ = pages_;
+        prev_.assign(static_cast<size_t>(w) * h, 0);
+        all = true;
     }
     if (clearPages_ > 0) {  // black borders, once per page
         std::memset(page, 0, static_cast<size_t>(stride_) * yres_);
@@ -119,6 +166,9 @@ bool FbDisplay::blitGame(const uint32_t* pixels, int w, int h) {
     const int bytesPx = bpp_ / 8;
     for (int y = 0; y < h; ++y) {
         const uint32_t* s = pixels + static_cast<size_t>(y) * w;
+        uint32_t* old = prev_.data() + static_cast<size_t>(y) * w;
+        if (!all && std::memcmp(old, s, static_cast<size_t>(w) * 4) == 0) continue;  // unchanged
+        std::memcpy(old, s, static_cast<size_t>(w) * 4);
         // One scaled row, in the screen's format...
         if (bpp_ == 32) {
             uint32_t* r = row_;
@@ -142,12 +192,16 @@ bool FbDisplay::blitGame(const uint32_t* pixels, int w, int h) {
             }
         }
         // ...copied to `scale` screen rows.
-        for (int k = 0; k < scale; ++k) {
-            uint8_t* d = page + static_cast<size_t>(oy + y * scale + k) * stride_ + static_cast<size_t>(ox) * bytesPx;
-            std::memcpy(d, row_, rowPx * bytesPx);
-        }
+        const size_t base = static_cast<size_t>(page - map_);
+        for (int k = 0; k < scale; ++k)
+            put(base + static_cast<size_t>(oy + y * scale + k) * stride_ + static_cast<size_t>(ox) * bytesPx, row_,
+                rowPx * bytesPx);
     }
+    const uint64_t t1 = SDL_GetTicksNS();
     flip(t);
+    copyNs_ += t1 - t0;
+    flipNs_ += SDL_GetTicksNS() - t1;
+    ++frames_;
     return true;
 }
 
@@ -174,6 +228,7 @@ void FbDisplay::present() {
     uint8_t* dst = map_ + static_cast<size_t>(target) * yres_ * stride_;
     const uint8_t* src = static_cast<const uint8_t*>(surface_->pixels);
     lastW_ = 0;  // the fast path must redraw its borders next time
+    const uint64_t t0 = SDL_GetTicksNS();
     const int sp = surface_->pitch;
     const bool plain32 = bpp_ == 32 && rOff_ == 16 && gOff_ == 8 && bOff_ == 0;
 
@@ -187,7 +242,7 @@ void FbDisplay::present() {
             const uint32_t* s = reinterpret_cast<const uint32_t*>(src + y * sp);
             uint8_t* d = dst + static_cast<size_t>(y) * stride_;
             if (plain32) {
-                std::memcpy(d, s, static_cast<size_t>(xres_) * 4);
+                put(static_cast<size_t>(d - map_), s, static_cast<size_t>(xres_) * 4);
             } else if (bpp_ == 32) {
                 uint32_t* d32 = reinterpret_cast<uint32_t*>(d);
                 for (int x = 0; x < xres_; ++x) d32[x] = convert(s[x]);
@@ -208,7 +263,11 @@ void FbDisplay::present() {
             }
         }
     }
+    const uint64_t t1 = SDL_GetTicksNS();
     flip(target);
+    copyNs_ += t1 - t0;
+    flipNs_ += SDL_GetTicksNS() - t1;
+    ++frames_;
 }
 
 }  // namespace pl
@@ -224,5 +283,6 @@ void FbDisplay::close() {}
 void FbDisplay::clear() {}
 void FbDisplay::present() {}
 bool FbDisplay::blitGame(const uint32_t*, int, int) { return false; }
+void FbDisplay::takeStats(uint64_t* a, uint64_t* b, uint64_t* c, uint64_t* d) { *a = *b = *c = *d = 0; }
 }  // namespace pl
 #endif

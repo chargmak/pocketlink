@@ -249,6 +249,13 @@ void App::perf(uint64_t emuNs, uint64_t drawNs) {
     SDL_Log("perf: %llu loops, emulation %.1f ms, drawing %.1f ms (max %.1f), %.1f game fps",
             (unsigned long long) perfLoops_, perfEmu_ / 1e6 / perfLoops_, perfDraw_ / 1e6 / perfLoops_,
             perfMaxDraw_ / 1e6, (frame - perfFrame_) * 1e9 / double(now - perfSince_));
+#if defined(PL_BRICK)
+    uint64_t copyNs = 0, flipNs = 0, frames = 0, bytes = 0;
+    fb_.takeStats(&copyNs, &flipNs, &frames, &bytes);
+    if (frames)
+        SDL_Log("screen: %llu frames, copy %.1f ms, flip %.1f ms, %.0f KB per frame", (unsigned long long) frames,
+                copyNs / 1e6 / frames, flipNs / 1e6 / frames, bytes / 1024.0 / frames);
+#endif
     perfFrame_ = frame;
     perfEmu_ = perfDraw_ = perfMaxDraw_ = perfLoops_ = 0;
     perfSince_ = now;
