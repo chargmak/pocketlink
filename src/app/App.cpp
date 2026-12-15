@@ -352,11 +352,14 @@ void App::drawUi() {
                 ImGui::EndMenu();
             }
             if (ImGui::MenuItem("Save sync...")) showSync_ = true;
-            if (ImGui::MenuItem("Open data folder")) {
-                SDL_OpenURL(("file:///" + paths_.data).c_str());
+            // Phones: the app's folder isn't reachable by the user, and apps aren't quit from a menu.
+            if (!mobile_) {
+                if (ImGui::MenuItem("Open data folder")) {
+                    SDL_OpenURL(("file:///" + paths_.data).c_str());
+                }
+                ImGui::Separator();
+                if (ImGui::MenuItem("Quit")) running_ = false;
             }
-            ImGui::Separator();
-            if (ImGui::MenuItem("Quit")) running_ = false;
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Emulation", core_.loaded())) {
@@ -493,10 +496,13 @@ void App::drawUi() {
             ImGui::Text("Tab hold = fast-forward   F5 / F8 = save / load state");
             ImGui::Text("Shift+1..9 = pick state slot   F11 = fullscreen   Esc = menu");
         }
+        if (!mobile_) {
+            ImGui::Separator();
+            ImGui::TextWrapped("Saves: %s", paths_.saves.c_str());
+            ImGui::TextWrapped("Optional BIOS files go in: %s (gba_bios.bin, gb_bios.bin, gbc_bios.bin)",
+                               paths_.bios.c_str());
+        }
         ImGui::Separator();
-        ImGui::TextWrapped("Saves: %s", paths_.saves.c_str());
-        ImGui::TextWrapped("Optional BIOS files go in: %s (gba_bios.bin, gb_bios.bin, gbc_bios.bin)",
-                           paths_.bios.c_str());
         ImGui::TextDisabled("PocketLink %s", updater::currentVersion());
         if (core_.loaded()) ImGui::TextDisabled("Running as: %s", core_.modelName().c_str());
         ImGui::TextDisabled("Emulation core: mGBA (MPL-2.0) by endrift and contributors");
