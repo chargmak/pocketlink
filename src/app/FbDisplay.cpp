@@ -58,7 +58,12 @@ bool FbDisplay::open(const char* device, std::string* error) {
     rLen_ = static_cast<int>(v.red.length);
     gLen_ = static_cast<int>(v.green.length);
     bLen_ = static_cast<int>(v.blue.length);
-    pages_ = v.yres_virtual >= v.yres * 2 ? 2 : 1;
+    // Page flipping (FBIOPAN_DISPLAY) waits for the screen's refresh on some
+    // drivers, which made games stutter on the Brick: draw to the visible page
+    // unless PL_FB_FLIP=1 asks for flipping.
+    const char* flipEnv = std::getenv("PL_FB_FLIP");
+    const bool wantFlip = flipEnv && flipEnv[0] == '1';
+    pages_ = wantFlip && v.yres_virtual >= v.yres * 2 ? 2 : 1;
     page_ = static_cast<int>(v.yoffset / (v.yres ? v.yres : 1)) % pages_;
     mapSize_ = static_cast<size_t>(stride_) * v.yres_virtual;
     if (f.smem_len && mapSize_ > f.smem_len) mapSize_ = f.smem_len;
