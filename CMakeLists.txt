@@ -50,9 +50,7 @@ add_library(monocypher STATIC external/monocypher/monocypher.c external/monocyph
 target_include_directories(monocypher PUBLIC external/monocypher)
 # Public half of the key CI signs the update list with (private half: GitHub secret
 # PL_UPDATE_SIGNING_KEY). Empty = accept the unsigned list (local dev builds).
-# Turned on (set to 11b0b387a2592486c570473803654bdd9645b6825c1baefb41b873900f0918fa) once
-# the secret is in GitHub, so apps never wait for a signed list that isn't published.
-set(PL_UPDATE_PUBKEY "" CACHE STRING "Ed25519 public key (hex) for update lists")
+set(PL_UPDATE_PUBKEY "11b0b387a2592486c570473803654bdd9645b6825c1baefb41b873900f0918fa" CACHE STRING "Ed25519 public key (hex) for update lists")
 add_library(pl_sync STATIC src/net/Http.cpp src/net/WebSocket.cpp src/sync/Sha256.cpp src/sync/SaveSync.cpp src/update/Updater.cpp)
 target_link_libraries(pl_sync PRIVATE monocypher)
 target_compile_definitions(pl_sync PRIVATE PL_UPDATE_PUBKEY="${PL_UPDATE_PUBKEY}")

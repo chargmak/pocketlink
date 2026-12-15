@@ -219,8 +219,8 @@ jobs:
           PL_UPDATE_SIGNING_KEY: ${{ secrets.PL_UPDATE_SIGNING_KEY }}
         run: |
           if [ -z "$PL_UPDATE_SIGNING_KEY" ]; then
-            echo "::warning::PL_UPDATE_SIGNING_KEY secret not set: publishing the unsigned list only."
-            exit 0
+            echo "::error::PL_UPDATE_SIGNING_KEY secret missing: apps only accept a signed update list."
+            exit 1
           fi
           node tools/sign-manifest.js upd/manifest.json upd/manifest.signed.json
       - name: Upload to Cloudflare R2
