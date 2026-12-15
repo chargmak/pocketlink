@@ -5,6 +5,7 @@ plugins {
 // Version comes from CI (PL_VERSION_CODE / PL_VERSION_NAME) so every build can
 // update the previous one in place.
 def plVersionCode = (System.getenv("PL_VERSION_CODE") ?: "1").toInteger()
+def plBuild = System.getenv("PL_VERSION_CODE") ?: "0"
 def plVersionName = System.getenv("PL_VERSION_NAME") ?: "0.1.0-dev"
 
 android {
@@ -21,7 +22,8 @@ android {
         externalNativeBuild {
             cmake {
                 arguments "-DANDROID_PLATFORM=android-24", "-DANDROID_STL=c++_static",
-                          "-DPL_BUILD_TESTS=OFF"
+                          "-DPL_BUILD_TESTS=OFF",
+                          "-DPL_VERSION=${plVersionName}", "-DPL_BUILD=${plBuild}"
                 abiFilters 'arm64-v8a', 'x86_64'
             }
         }

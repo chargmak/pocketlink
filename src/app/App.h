@@ -12,6 +12,7 @@
 #include "app/TouchControls.h"
 #include "core/EmuCore.h"
 #include "sync/SaveSync.h"
+#include "update/Updater.h"
 
 #include <future>
 
@@ -48,6 +49,11 @@ private:
     void pollSync();
     void drawSyncWindow();
     void drawConflict();
+    // Updates
+    std::string serverUrl() const;
+    void startUpdateCheck(bool manual);
+    void pollUpdates();
+    void drawUpdateWindow();
     void stepEmulation();
     void pushAudio();
     void render();
@@ -86,6 +92,18 @@ private:
     char serverBuf_[256] = {};
     char codeBuf_[16] = {};
     char deviceBuf_[64] = {};
+
+    struct UpdateCheck {
+        std::optional<UpdateInfo> info;
+        std::string error;
+    };
+    std::future<UpdateCheck> updateCheck_;
+    bool updateCheckManual_ = false;
+    std::optional<UpdateInfo> update_;
+    bool showUpdate_ = false;
+    std::future<std::string> updateDownload_;  // empty string = success
+    std::string updateFile_;
+    std::string updateError_;
 
     bool running_ = true;
     bool paused_ = false;

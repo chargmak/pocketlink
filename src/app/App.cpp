@@ -5,6 +5,7 @@
 #include <imgui_impl_sdlrenderer3.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
@@ -25,7 +26,7 @@ const SDL_DialogFileFilter kRomFilters[] = {
 }  // namespace
 
 bool App::init(int argc, char** argv) {
-    SDL_SetAppMetadata("PocketLink", "0.1.0", "app.pocketlink");
+    SDL_SetAppMetadata("PocketLink", updater::currentVersion(), "app.pocketlink");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         SDL_Log("SDL_Init failed: %s", SDL_GetError());
         return false;
@@ -46,6 +47,8 @@ bool App::init(int argc, char** argv) {
     SDL_strlcpy(deviceBuf_, sync_->deviceName().c_str(), sizeof(deviceBuf_));
     pendingLock_ = SDL_CreateMutex();
     loadSettings();
+    updater::cleanupAfterUpdate();
+    if (updater::currentBuild() > 0 && *updater::platformKey()) startUpdateCheck(false);
 
     SDL_WindowFlags wflags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (mobile_) wflags |= SDL_WINDOW_FULLSCREEN;
@@ -130,6 +133,7 @@ void App::run() {
 
         stepEmulation();
         pollSync();
+        pollUpdates();
         render();
 
         // Sleep until the next emulated frame is due.
@@ -389,8 +393,11 @@ void App::drawUi() {
         }
         if (ImGui::BeginMenu("Help")) {
             if (ImGui::MenuItem("Controls & about")) showAbout_ = true;
+            if (ImGui::MenuItem("Check for updates", nullptr, false, *updater::platformKey() != 0))
+                startUpdateCheck(true);
             ImGui::EndMenu();
         }
+        if (update_ && ImGui::MenuItem("Update available!")) showUpdate_ = true;
         if (!syncStatus_.empty()) ImGui::TextDisabled("  %s", syncStatus_.c_str());
         if (core_.loaded() && paused_) ImGui::TextDisabled("  Paused");
         else if (fastForward_ || holdFast_) ImGui::TextDisabled("  >> %dx", fastSpeed_);
@@ -409,6 +416,7 @@ void App::drawUi() {
         if (ImGui::Button("Open ROM...")) showOpenDialog();
         if (!mobile_) ImGui::TextDisabled("or drop a ROM file on this window");
         if (!sync_->paired() && ImGui::Button("Set up save sync...")) showSync_ = true;
+        if (update_ && ImGui::Button(("Update to " + update_->version + "...").c_str())) showUpdate_ = true;
         if (!library_.empty() || !recent_.empty()) {
             ImGui::Spacing();
             ImGui::SeparatorText("Your games");
@@ -425,6 +433,7 @@ void App::drawUi() {
 
     drawSyncWindow();
     drawConflict();
+    drawUpdateWindow();
 
     if (showAbout_) {
         ImGui::Begin("Controls & about", &showAbout_, ImGuiWindowFlags_AlwaysAutoResize);
@@ -438,6 +447,7 @@ void App::drawUi() {
         ImGui::TextWrapped("Saves: %s", paths_.saves.c_str());
         ImGui::TextWrapped("Optional BIOS files go in: %s (gba_bios.bin, gb_bios.bin, gbc_bios.bin)",
                            paths_.bios.c_str());
+        ImGui::TextDisabled("PocketLink %s", updater::currentVersion());
         ImGui::TextDisabled("Emulation core: mGBA (MPL-2.0) by endrift and contributors");
         ImGui::End();
     }
@@ -731,6 +741,98 @@ void App::drawSyncWindow() {
         }
     }
     if (!syncError_.empty()) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", syncError_.c_str());
+    ImGui::End();
+}
+
+// ---------------------------------------------------------------- updates
+
+std::string App::serverUrl() const {
+    return sync_->paired() ? sync_->server() : std::string(PL_SERVER_URL);
+}
+
+void App::startUpdateCheck(bool manual) {
+    if (updateCheck_.valid() || updateDownload_.valid()) return;
+    updateCheckManual_ = manual;
+    if (manual) toast("Checking for updates...");
+    std::string server = serverUrl();
+    updateCheck_ = std::async(std::launch::async, [server] {
+        UpdateCheck c;
+        c.info = updater::check(server, &c.error);
+        return c;
+    });
+}
+
+void App::pollUpdates() {
+    using namespace std::chrono_literals;
+    if (updateCheck_.valid() && updateCheck_.wait_for(0s) == std::future_status::ready) {
+        UpdateCheck c = updateCheck_.get();
+        if (c.info) {
+            update_ = c.info;
+            if (updateCheckManual_) showUpdate_ = true;
+            else toast("PocketLink " + c.info->version + " is available");
+        } else if (updateCheckManual_) {
+            toast(c.error.empty() ? std::string("You have the latest version (") + updater::currentVersion() + ")"
+                                  : "Update check failed: " + c.error);
+        }
+    }
+    if (updateDownload_.valid() && updateDownload_.wait_for(0s) == std::future_status::ready) {
+        updateError_ = updateDownload_.get();
+        if (!updateError_.empty()) return;
+        // Keep the player's progress safe before the app is replaced.
+        if (core_.loaded()) core_.saveState(0);
+        pushNow();
+        saveSettings();
+        std::string err;
+        if (!updater::install(updateFile_, &err)) {
+            updateError_ = err;
+            return;
+        }
+#if defined(_WIN32)
+        running_ = false;  // the new version has been started
+#else
+        showUpdate_ = false;
+        toast("Confirm the update in the installer");
+#endif
+    }
+}
+
+void App::drawUpdateWindow() {
+    if (!showUpdate_ || !update_) return;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x / 2, vp->WorkPos.y + vp->WorkSize.y / 2),
+                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::Begin("Update", &showUpdate_, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse);
+    ImGui::Text("PocketLink %s is available.", update_->version.c_str());
+    ImGui::TextDisabled("You have %s.", updater::currentVersion());
+    if (!update_->notes.empty()) {
+        ImGui::Spacing();
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24);
+        ImGui::TextUnformatted(update_->notes.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::Spacing();
+    if (updateDownload_.valid()) {
+        ImGui::Text("Downloading %.1f MB...", update_->size / 1048576.0);
+    } else {
+        if (!updateError_.empty()) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", updateError_.c_str());
+        ImGui::TextDisabled("Your game is saved first. Everyone you link with needs the same version.");
+        if (ImGui::Button("Install now")) {
+            updateError_.clear();
+#if defined(_WIN32)
+            updateFile_ = paths_.data + "update.exe";
+#else
+            updateFile_ = paths_.data + "update.apk";
+#endif
+            UpdateInfo info = *update_;
+            std::string dest = updateFile_;
+            updateDownload_ = std::async(std::launch::async, [info, dest] {
+                std::string err;
+                return updater::download(info, dest, &err) ? std::string() : (err.empty() ? "download failed" : err);
+            });
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Later")) showUpdate_ = false;
+    }
     ImGui::End();
 }
 

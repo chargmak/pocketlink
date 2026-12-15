@@ -2,6 +2,15 @@ package app.pocketlink;
 
 import org.libsdl.app.SDLActivity;
 
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.content.pm.PackageInstaller;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+
+import java.io.FileInputStream;
+
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -63,6 +72,44 @@ public class MainActivity extends SDLActivity {
             return new Object[] { 0, null, new String[0], e.toString() };
         } finally {
             if (c != null) c.disconnect();
+        }
+    }
+
+    /**
+     * Installs a downloaded update APK through the system installer (src/update/Updater.cpp).
+     * Returns null when the installer was started, otherwise a message for the user.
+     */
+    public String installApk(String path) {
+        try {
+            if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+                return "Allow PocketLink to install updates, then tap Install now again";
+            }
+            PackageInstaller pi = getPackageManager().getPackageInstaller();
+            PackageInstaller.SessionParams params =
+                    new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+            params.setAppPackageName(getPackageName());
+            int id = pi.createSession(params);
+            try (PackageInstaller.Session s = pi.openSession(id)) {
+                try (InputStream in = new FileInputStream(path);
+                     OutputStream out = s.openWrite("pocketlink.apk", 0, -1)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    s.fsync(out);
+                }
+                Intent done = new Intent(this, InstallReceiver.class);
+                int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+                if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_MUTABLE;
+                PendingIntent pending = PendingIntent.getBroadcast(this, id, done, flags);
+                s.commit(pending.getIntentSender());
+            }
+            return null;
+        } catch (Exception e) {
+            return "Installer failed: " + e.getMessage();
         }
     }
 }
