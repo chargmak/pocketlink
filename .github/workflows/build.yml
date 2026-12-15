@@ -276,7 +276,10 @@ jobs:
     name: iPhone
     # Mac machines use build minutes 10x faster: only for main, pull requests and manual runs.
     if: github.ref == 'refs/heads/main' || github.event_name != 'push'
-    runs-on: macos-15
+    # Intel Macs: GitHub's Apple-chip Macs often can't be had at all (jobs sat 15 min and were
+    # dropped). Xcode on Intel still builds the arm64 iPhone app.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -306,7 +309,12 @@ jobs:
   publish:
     name: Publish update
     needs: [windows, android, brick, ios, server, linux-tests]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    # The iPhone build is optional: if GitHub has no Mac free, every other device still updates.
+    if: >-
+      always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+      needs.windows.result == 'success' && needs.android.result == 'success' &&
+      needs.brick.result == 'success' && needs.server.result == 'success' &&
+      needs.linux-tests.result == 'success'
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -331,8 +339,12 @@ jobs:
           cp artifacts/PocketLink-android/*.apk upd/$BUILD/PocketLink.apk
           cp artifacts/PocketLink-brick/pocketlink-brick upd/$BUILD/pocketlink-brick
           cp artifacts/PocketLink-brick/PocketLink-Brick.zip upd/$BUILD/PocketLink-Brick.zip  # first install
-          cp artifacts/PocketLink-ios/PocketLink.ipa upd/$BUILD/PocketLink.ipa
-          cp ios/AppIcon60x60@3x.png upd/$BUILD/icon.png
+          if [ -f artifacts/PocketLink-ios/PocketLink.ipa ]; then
+            cp artifacts/PocketLink-ios/PocketLink.ipa upd/$BUILD/PocketLink.ipa
+            cp ios/AppIcon60x60@3x.png upd/$BUILD/icon.png
+          else
+            echo "::warning::No iPhone build this time; publishing the other devices only."
+          fi
           python3 - <<'PY'
           import hashlib, json, os
           b, v = int(os.environ["BUILD"]), os.environ["VERSION"]
@@ -344,9 +356,12 @@ jobs:
               "windows-x64": entry("PocketLink-x64.exe"),
               "windows-arm64": entry("PocketLink-arm64.exe"),
               "android": entry("PocketLink.apk"),
-              "trimui-brick": entry("pocketlink-brick"),
-              "ios": entry("PocketLink.ipa")}}
+              "trimui-brick": entry("pocketlink-brick")}}
+          if os.path.exists(f"upd/{b}/PocketLink.ipa"):
+              m["files"]["ios"] = entry("PocketLink.ipa")
           json.dump(m, open("upd/manifest.json", "w"), indent=1)
+          if "ios" not in m["files"]:
+              raise SystemExit(0)  # keep the last SideStore source
           # SideStore source (AltStore format): iPhones install and update from it.
           import datetime
           server = "https://pocketlink.stamatasdim.workers.dev"
@@ -389,8 +404,10 @@ jobs:
             $W r2 object put pocketlink-files/updates/manifest.signed.json --file upd/manifest.signed.json \
               --content-type application/json --remote
           fi
-          $W r2 object put pocketlink-files/updates/sidestore.json --file upd/sidestore.json \
-            --content-type application/json --remote
+          if [ -f upd/sidestore.json ]; then
+            $W r2 object put pocketlink-files/updates/sidestore.json --file upd/sidestore.json \
+              --content-type application/json --remote
+          fi
           $W r2 object put pocketlink-files/updates/manifest.json --file upd/manifest.json \
             --content-type application/json --remote  # read by versions before 0.1.27
 
