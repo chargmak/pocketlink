@@ -6,6 +6,8 @@
 
 #include "app/GlesOutput.h"
 
+#include <imgui.h>
+
 static int fails = 0;
 static void check(bool ok, const char* what) {
     std::printf("%s: %s\n", ok ? "ok" : "FAIL", what);
@@ -66,6 +68,37 @@ int main() {
     gl.readPixels(out.data());
     check(px(500, 500) == 0x112233, "menu colours are right");
     check(px(0, 0) == 0xFF8000, "menu top-left pixel is in place");
+
+    // A whole frame with the menus drawn by the GPU: game at a given place,
+    // then a Dear ImGui window (font texture created on the fly) on top.
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(float(W), float(H));
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    for (auto& p : game) p = 0x0000FF00;  // green game
+    for (int frame = 0; frame < 3; ++frame) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(600, 400));
+        ImGui::SetNextWindowSize(ImVec2(300, 200));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(1, 0, 0, 1));
+        ImGui::Begin("Menu", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoDecoration);
+        ImGui::TextUnformatted("Hello");
+        ImGui::End();
+        ImGui::PopStyleColor();
+        ImGui::Render();
+        gl.drawFrame(game.data(), 240, 160, 0, 32, 64, 480, 320, ImGui::GetDrawData());
+    }
+    gl.readPixels(out.data());
+    check(px(40, 70) == 0x00FF00, "game drawn where asked");
+    check(px(32 + 480, 64) == 0x000000, "only there");
+    check(px(880, 580) == 0xFF0000, "menu window drawn on top");
+    bool text = false;
+    for (int y = 400; y < 440 && !text; ++y)
+        for (int x = 600; x < 680; ++x) text |= (px(x, y) & 0xFF00) > 0x8000;  // light text on red
+    check(text, "menu text is drawn with the font texture");
+    gl.releaseUiTextures();
+    ImGui::DestroyContext();
+
     gl.close();
     std::printf("%d failure(s)\n", fails);
     return fails ? 1 : 0;

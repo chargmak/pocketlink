@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <string>
 
+struct ImDrawData;
+
 namespace pl {
 
 class GlesOutput {
@@ -27,6 +29,13 @@ public:
     void drawGame(const uint32_t* pixels, int w, int h, int filter = 0);
     // A whole-screen picture in XRGB8888 (the menus drawn by the CPU).
     void drawScreen(const void* pixels, int w, int h, int pitch);
+    // A whole frame drawn by the GPU: the console's picture in the pixel
+    // rectangle x, y, w, h (game may be null), then the menus (Dear ImGui's
+    // draw lists) on top. Far faster than drawing the menus with the CPU.
+    void drawFrame(const uint32_t* game, int gw, int gh, int filter, float x, float y, float w, float h,
+                   ImDrawData* ui);
+    // Frees the menu textures (font) before Dear ImGui's own renderer shuts down.
+    void releaseUiTextures();
     // Tests: read back the screen as 0xAARRGGBB rows (top first).
     bool readPixels(uint32_t* out);
 
@@ -41,6 +50,11 @@ private:
     int locPos_ = -1, locUv_ = -1, locTex_ = -1, locBgr_ = -1, locGrid_ = -1, locSize_ = -1;
     int gameFilter_ = -1;
     int gameW_ = 0, gameH_ = 0, uiW_ = 0, uiH_ = 0;
+    unsigned uiProg_ = 0;
+    int uPos_ = -1, uUv_ = -1, uCol_ = -1, uTex_ = -1, uSize_ = -1;
+    bool buildUiProgram(std::string* error);
+    void drawImGui(ImDrawData* dd);
+    void uploadGame(const uint32_t* pixels, int w, int h, int filter);
     bool loadFunctions();
     bool buildProgram(std::string* error);
     void drawQuad(unsigned tex, bool bgr, float x0, float y0, float x1, float y1);

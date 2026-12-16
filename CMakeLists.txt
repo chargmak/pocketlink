@@ -210,6 +210,6 @@ if(PL_BUILD_TESTS)
     # GPU screen output, drawn off-screen (needs libEGL/libGLESv2, e.g. Mesa).
     add_executable(gles_test tests/gles_test.cpp src/app/GlesOutput.cpp)
     target_include_directories(gles_test PRIVATE src)
-    target_link_libraries(gles_test PRIVATE SDL3::SDL3-static ${CMAKE_DL_LIBS})
+    target_link_libraries(gles_test PRIVATE imgui SDL3::SDL3-static ${CMAKE_DL_LIBS})
   endif()
 endif()

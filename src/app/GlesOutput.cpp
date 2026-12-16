@@ -4,8 +4,10 @@
 #include <dlfcn.h>
 
 #include <SDL3/SDL.h>
+#include <imgui.h>
 
 #include <algorithm>
+#include <cstring>
 #include <type_traits>
 #include <vector>
 
@@ -34,7 +36,9 @@ constexpr GLenum GL_LINEAR = 0x2601, GL_TEXTURE_2D = 0x0DE1, GL_RGBA = 0x1908, G
                  GL_FRAGMENT_SHADER = 0x8B30, GL_VERTEX_SHADER = 0x8B31, GL_COMPILE_STATUS = 0x8B81,
                  GL_LINK_STATUS = 0x8B82, GL_TRIANGLE_STRIP = 0x0005, GL_FLOAT = 0x1406,
                  GL_COLOR_BUFFER_BIT = 0x4000, GL_TEXTURE0 = 0x84C0, GL_UNPACK_ALIGNMENT = 0x0CF5,
-                 GL_PACK_ALIGNMENT = 0x0D05;
+                 GL_PACK_ALIGNMENT = 0x0D05, GL_BLEND = 0x0BE2, GL_SCISSOR_TEST = 0x0C11, GL_SRC_ALPHA = 0x0302,
+                 GL_ONE_MINUS_SRC_ALPHA = 0x0303, GL_ONE = 1, GL_TRIANGLES = 0x0004, GL_UNSIGNED_SHORT = 0x1403,
+                 GL_UNSIGNED_INT = 0x1405;
 
 struct Fns {
     void* (*eglGetDisplay)(void*);
@@ -85,6 +89,12 @@ struct Fns {
     void (*glDrawArrays)(GLenum, GLint, GLsizei);
     void (*glReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
     void (*glFinish)();
+    void (*glEnable)(GLenum);
+    void (*glDisable)(GLenum);
+    void (*glBlendFuncSeparate)(GLenum, GLenum, GLenum, GLenum);
+    void (*glScissor)(GLint, GLint, GLsizei, GLsizei);
+    void (*glDrawElements)(GLenum, GLsizei, GLenum, const void*);
+    void (*glDisableVertexAttribArray)(GLuint);
 };
 Fns f;
 
@@ -118,6 +128,67 @@ void main() {
 }
 )";
 
+// Menus: Dear ImGui's triangles in screen pixels, coloured and textured (font).
+const char* kUiVertex = R"(
+attribute vec2 aPos;
+attribute vec2 aUv;
+attribute vec4 aCol;
+uniform vec2 uSize;
+varying vec2 vUv;
+varying vec4 vCol;
+void main() {
+    vUv = aUv;
+    vCol = aCol;
+    gl_Position = vec4(aPos.x / uSize.x * 2.0 - 1.0, 1.0 - aPos.y / uSize.y * 2.0, 0.0, 1.0);
+}
+)";
+const char* kUiFragment = R"(
+precision mediump float;
+varying vec2 vUv;
+varying vec4 vCol;
+uniform sampler2D uTex;
+void main() { gl_FragColor = vCol * texture2D(uTex, vUv); }
+)";
+
+GLuint compileProgram(const char* vsrc, const char* fsrc, std::string* error) {
+    auto compile = [&](GLenum type, const char* src) -> GLuint {
+        GLuint sh = f.glCreateShader(type);
+        f.glShaderSource(sh, 1, &src, nullptr);
+        f.glCompileShader(sh);
+        GLint ok = 0;
+        f.glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+        if (!ok) {
+            char log[512] = {};
+            f.glGetShaderInfoLog(sh, sizeof(log) - 1, nullptr, log);
+            if (error) *error = std::string("shader didn't compile: ") + log;
+            f.glDeleteShader(sh);
+            return 0;
+        }
+        return sh;
+    };
+    GLuint vs = compile(GL_VERTEX_SHADER, vsrc);
+    if (!vs) return 0;
+    GLuint fs = compile(GL_FRAGMENT_SHADER, fsrc);
+    if (!fs) {
+        f.glDeleteShader(vs);
+        return 0;
+    }
+    GLuint prog = f.glCreateProgram();
+    f.glAttachShader(prog, vs);
+    f.glAttachShader(prog, fs);
+    f.glLinkProgram(prog);
+    f.glDeleteShader(vs);
+    f.glDeleteShader(fs);
+    GLint ok = 0;
+    f.glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        if (error) *error = "shader didn't link";
+        f.glDeleteProgram(prog);
+        return 0;
+    }
+    return prog;
+}
+
 }  // namespace
 
 GlesOutput::~GlesOutput() { close(); }
@@ -144,7 +215,8 @@ bool GlesOutput::loadFunctions() {
     G(glGetProgramiv); G(glDeleteShader); G(glDeleteProgram); G(glUseProgram); G(glGetAttribLocation);
     G(glGetUniformLocation); G(glUniform1i); G(glUniform2f); G(glEnableVertexAttribArray); G(glVertexAttribPointer);
     G(glViewport); G(glClearColor); G(glClear); G(glActiveTexture); G(glDrawArrays); G(glReadPixels);
-    G(glFinish);
+    G(glFinish); G(glEnable); G(glDisable); G(glBlendFuncSeparate); G(glScissor); G(glDrawElements);
+    G(glDisableVertexAttribArray);
 #undef E
 #undef G
     return ok;
@@ -189,7 +261,7 @@ bool GlesOutput::open(bool pbuffer, std::string* error) {
     // itself to the console's 59.7 fps. PL_GL_VSYNC=1 to try waiting.
     const char* vs = SDL_getenv("PL_GL_VSYNC");
     f.eglSwapInterval(dpy_, vs && vs[0] == '1' ? 1 : 0);
-    if (!buildProgram(error)) {
+    if (!buildProgram(error) || !buildUiProgram(error)) {
         std::string e = error ? *error : "";
         return fail(e);
     }
@@ -256,6 +328,20 @@ bool GlesOutput::buildProgram(std::string* error) {
     return locPos_ >= 0 && locUv_ >= 0;
 }
 
+bool GlesOutput::buildUiProgram(std::string* error) {
+    uiProg_ = compileProgram(kUiVertex, kUiFragment, error);
+    if (!uiProg_) return false;
+    uPos_ = f.glGetAttribLocation(uiProg_, "aPos");
+    uUv_ = f.glGetAttribLocation(uiProg_, "aUv");
+    uCol_ = f.glGetAttribLocation(uiProg_, "aCol");
+    uTex_ = f.glGetUniformLocation(uiProg_, "uTex");
+    uSize_ = f.glGetUniformLocation(uiProg_, "uSize");
+    f.glUseProgram(uiProg_);
+    f.glUniform1i(uTex_, 0);
+    f.glUseProgram(prog_);
+    return uPos_ >= 0 && uUv_ >= 0 && uCol_ >= 0;
+}
+
 void GlesOutput::drawQuad(unsigned tex, bool bgr, float x0, float y0, float x1, float y1) {
     // Pixel rectangle (top-left origin) to GL's -1..1 with y up.
     const float l = x0 / w_ * 2 - 1, r = x1 / w_ * 2 - 1;
@@ -273,8 +359,7 @@ void GlesOutput::drawQuad(unsigned tex, bool bgr, float x0, float y0, float x1, 
 
 void GlesOutput::swap() { f.eglSwapBuffers(dpy_, surf_); }
 
-void GlesOutput::drawGame(const uint32_t* pixels, int w, int h, int filter) {
-    if (!ctx_ || w <= 0 || h <= 0) return;
+void GlesOutput::uploadGame(const uint32_t* pixels, int w, int h, int filter) {
     f.glBindTexture(GL_TEXTURE_2D, gameTex_);
     if (filter != gameFilter_) {
         const GLint mode = filter == 1 ? GL_LINEAR : GL_NEAREST;
@@ -289,6 +374,11 @@ void GlesOutput::drawGame(const uint32_t* pixels, int w, int h, int filter) {
     } else {
         f.glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     }
+}
+
+void GlesOutput::drawGame(const uint32_t* pixels, int w, int h, int filter) {
+    if (!ctx_ || w <= 0 || h <= 0) return;
+    uploadGame(pixels, w, h, filter);
     const int scale = std::max(1, std::min(w_ / w, h_ / h));
     const float x0 = float(w_ - w * scale) / 2, y0 = float(h_ - h * scale) / 2;
     f.glClear(GL_COLOR_BUFFER_BIT);
@@ -315,6 +405,110 @@ void GlesOutput::drawScreen(const void* pixels, int w, int h, int pitch) {
     swap();
 }
 
+void GlesOutput::drawFrame(const uint32_t* game, int gw, int gh, int filter, float x, float y, float w, float h,
+                           ImDrawData* ui) {
+    if (!ctx_) return;
+    f.glUseProgram(prog_);
+    f.glClear(GL_COLOR_BUFFER_BIT);
+    if (game && gw > 0 && gh > 0 && w > 0 && h > 0) {
+        uploadGame(game, gw, gh, filter);
+        f.glUniform1i(locGrid_, filter == 2 && w / gw >= 3 ? 1 : 0);
+        f.glUniform2f(locSize_, float(gw), float(gh));
+        drawQuad(gameTex_, false, x, y, x + w, y + h);
+        f.glUniform1i(locGrid_, 0);
+    }
+    if (ui) drawImGui(ui);
+    swap();
+}
+
+void GlesOutput::drawImGui(ImDrawData* dd) {
+    // Fonts and other textures Dear ImGui asks for (created, grown or freed).
+    if (dd->Textures) {
+        for (ImTextureData* tex : *dd->Textures) {
+            if (tex->Status == ImTextureStatus_WantCreate) {
+                GLuint id = 0;
+                f.glGenTextures(1, &id);
+                f.glBindTexture(GL_TEXTURE_2D, id);
+                f.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                f.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                f.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                f.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                f.glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex->Width, tex->Height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                               tex->GetPixels());
+                tex->SetTexID(static_cast<ImTextureID>(id));
+                tex->SetStatus(ImTextureStatus_OK);
+            } else if (tex->Status == ImTextureStatus_WantUpdates) {
+                // GLES 2 has no row length for uploads: copy each changed block into one piece.
+                f.glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(tex->TexID));
+                std::vector<uint8_t> tmp;
+                for (const ImTextureRect& r : tex->Updates) {
+                    const int pitch = r.w * tex->BytesPerPixel;
+                    tmp.resize(static_cast<size_t>(pitch) * r.h);
+                    for (int row = 0; row < r.h; ++row)
+                        std::memcpy(tmp.data() + static_cast<size_t>(row) * pitch, tex->GetPixelsAt(r.x, r.y + row), pitch);
+                    f.glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                    f.glTexSubImage2D(GL_TEXTURE_2D, 0, r.x, r.y, r.w, r.h, GL_RGBA, GL_UNSIGNED_BYTE, tmp.data());
+                    f.glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+                }
+                tex->SetStatus(ImTextureStatus_OK);
+            } else if (tex->Status == ImTextureStatus_WantDestroy && tex->UnusedFrames > 0) {
+                GLuint id = static_cast<GLuint>(tex->TexID);
+                if (id) f.glDeleteTextures(1, &id);
+                tex->SetTexID(ImTextureID_Invalid);
+                tex->SetStatus(ImTextureStatus_Destroyed);
+            }
+        }
+    }
+
+    const float sx = dd->FramebufferScale.x, sy = dd->FramebufferScale.y;
+    f.glUseProgram(uiProg_);
+    f.glUniform2f(uSize_, float(w_), float(h_));
+    f.glEnable(GL_BLEND);
+    f.glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    f.glEnable(GL_SCISSOR_TEST);
+    f.glEnableVertexAttribArray(static_cast<GLuint>(uPos_));
+    f.glEnableVertexAttribArray(static_cast<GLuint>(uUv_));
+    f.glEnableVertexAttribArray(static_cast<GLuint>(uCol_));
+    const GLenum idxType = sizeof(ImDrawIdx) == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
+    for (const ImDrawList* list : dd->CmdLists) {
+        const ImDrawVert* vtx = list->VtxBuffer.Data;
+        const ImDrawIdx* idx = list->IdxBuffer.Data;
+        for (const ImDrawCmd& cmd : list->CmdBuffer) {
+            if (cmd.UserCallback) {
+                if (cmd.UserCallback != ImDrawCallback_ResetRenderState) cmd.UserCallback(list, &cmd);
+                continue;
+            }
+            const float cx0 = (cmd.ClipRect.x - dd->DisplayPos.x) * sx, cy0 = (cmd.ClipRect.y - dd->DisplayPos.y) * sy;
+            const float cx1 = (cmd.ClipRect.z - dd->DisplayPos.x) * sx, cy1 = (cmd.ClipRect.w - dd->DisplayPos.y) * sy;
+            if (cx1 <= cx0 || cy1 <= cy0) continue;
+            f.glScissor(static_cast<GLint>(cx0), static_cast<GLint>(h_ - cy1), static_cast<GLsizei>(cx1 - cx0),
+                        static_cast<GLsizei>(cy1 - cy0));
+            f.glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(cmd.GetTexID()));
+            // Client-side arrays: GLES 2 has no base vertex, so point at this command's first vertex.
+            const ImDrawVert* v = vtx + cmd.VtxOffset;
+            f.glVertexAttribPointer(static_cast<GLuint>(uPos_), 2, GL_FLOAT, 0, sizeof(ImDrawVert), &v->pos);
+            f.glVertexAttribPointer(static_cast<GLuint>(uUv_), 2, GL_FLOAT, 0, sizeof(ImDrawVert), &v->uv);
+            f.glVertexAttribPointer(static_cast<GLuint>(uCol_), 4, GL_UNSIGNED_BYTE, 1, sizeof(ImDrawVert), &v->col);
+            f.glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(cmd.ElemCount), idxType, idx + cmd.IdxOffset);
+        }
+    }
+    f.glDisableVertexAttribArray(static_cast<GLuint>(uCol_));
+    f.glDisable(GL_SCISSOR_TEST);
+    f.glDisable(GL_BLEND);
+    f.glUseProgram(prog_);
+}
+
+void GlesOutput::releaseUiTextures() {
+    if (!ctx_ || !ImGui::GetCurrentContext()) return;
+    for (ImTextureData* tex : ImGui::GetPlatformIO().Textures) {
+        if (tex->TexID == ImTextureID_Invalid) continue;
+        GLuint id = static_cast<GLuint>(tex->TexID);
+        f.glDeleteTextures(1, &id);
+        tex->SetTexID(ImTextureID_Invalid);
+        tex->SetStatus(ImTextureStatus_Destroyed);
+    }
+}
+
 bool GlesOutput::readPixels(uint32_t* out) {
     if (!ctx_) return false;
     std::vector<uint8_t> rgba(static_cast<size_t>(w_) * h_ * 4);
@@ -332,6 +526,7 @@ bool GlesOutput::readPixels(uint32_t* out) {
 void GlesOutput::close() {
     if (ctx_ || surf_ || dpy_) {
         if (prog_) f.glDeleteProgram(prog_);
+        if (uiProg_) f.glDeleteProgram(uiProg_);
         if (gameTex_) f.glDeleteTextures(1, &gameTex_);
         if (uiTex_) f.glDeleteTextures(1, &uiTex_);
         f.eglMakeCurrent(dpy_, nullptr, nullptr, nullptr);
@@ -339,7 +534,7 @@ void GlesOutput::close() {
         if (surf_) f.eglDestroySurface(dpy_, surf_);
         if (dpy_) f.eglTerminate(dpy_);
     }
-    prog_ = gameTex_ = uiTex_ = 0;
+    prog_ = uiProg_ = gameTex_ = uiTex_ = 0;
     ctx_ = surf_ = dpy_ = nullptr;
     gameW_ = gameH_ = uiW_ = uiH_ = 0;
     gameFilter_ = -1;
@@ -358,6 +553,8 @@ bool GlesOutput::open(bool, std::string* error) {
 void GlesOutput::close() {}
 void GlesOutput::drawGame(const uint32_t*, int, int, int) {}
 void GlesOutput::drawScreen(const void*, int, int, int) {}
+void GlesOutput::drawFrame(const uint32_t*, int, int, int, float, float, float, float, ImDrawData*) {}
+void GlesOutput::releaseUiTextures() {}
 bool GlesOutput::readPixels(uint32_t*) { return false; }
 }  // namespace pl
 #endif

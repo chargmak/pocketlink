@@ -165,6 +165,9 @@ bool App::init(int argc, char** argv) {
     refreshLibrary();
     ImGui_ImplSDL3_InitForSDLRenderer(window_, renderer_);
     ImGui_ImplSDLRenderer3_Init(renderer_);
+    // Controller buttons reach the menus as events (see handleEvent), not by
+    // reading the buttons once a frame: a quick tap between two frames still counts.
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_Manual, nullptr, 0);
 
     if (argc > 1) openRom(argv[1]);
     if (const char* imp = SDL_getenv("PL_DEBUG_IMPORT")) importSave(imp);
@@ -206,6 +209,7 @@ void App::shutdown() {
     pushNow();
     core_.unload();
     saveSettings();
+    fb_.gpu().releaseUiTextures();  // before the CPU renderer frees "its" textures
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
@@ -300,6 +304,29 @@ void App::perf(uint64_t emuNs, uint64_t drawNs) {
 
 void App::handleEvent(const SDL_Event& e) {
     ImGui_ImplSDL3_ProcessEvent(&e);
+    if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+        static const ImGuiKey keys[] = {
+            ImGuiKey_GamepadFaceDown, ImGuiKey_GamepadFaceRight, ImGuiKey_GamepadFaceLeft, ImGuiKey_GamepadFaceUp,
+            ImGuiKey_GamepadBack,     ImGuiKey_None,             ImGuiKey_GamepadStart,    ImGuiKey_GamepadL3,
+            ImGuiKey_GamepadR3,       ImGuiKey_GamepadL1,        ImGuiKey_GamepadR1,       ImGuiKey_GamepadDpadUp,
+            ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadDpadLeft,  ImGuiKey_GamepadDpadRight};  // SDL_GamepadButton order
+        if (e.gbutton.button < sizeof(keys) / sizeof(keys[0]) && keys[e.gbutton.button] != ImGuiKey_None)
+            ImGui::GetIO().AddKeyEvent(keys[e.gbutton.button], e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+    } else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+        ImGuiIO& io = ImGui::GetIO();
+        const float v = e.gaxis.value / 32767.0f;
+        auto stick = [&](ImGuiKey neg, ImGuiKey pos) {
+            io.AddKeyAnalogEvent(neg, v < -0.25f, v < -0.25f ? -v : 0.0f);
+            io.AddKeyAnalogEvent(pos, v > 0.25f, v > 0.25f ? v : 0.0f);
+        };
+        switch (e.gaxis.axis) {
+        case SDL_GAMEPAD_AXIS_LEFTX: stick(ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight); break;
+        case SDL_GAMEPAD_AXIS_LEFTY: stick(ImGuiKey_GamepadLStickUp, ImGuiKey_GamepadLStickDown); break;
+        case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: io.AddKeyAnalogEvent(ImGuiKey_GamepadL2, v > 0.3f, v > 0 ? v : 0); break;
+        case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: io.AddKeyAnalogEvent(ImGuiKey_GamepadR2, v > 0.3f, v > 0 ? v : 0); break;
+        default: break;
+        }
+    }
     input_.handleEvent(e);
     if (hasScreen() && !ImGui::GetIO().WantCaptureMouse) {
         int w, h;
@@ -516,7 +543,16 @@ void App::render() {
         }
     }
 #endif
-    if (hasScreen()) {
+#if defined(PL_BRICK)
+    const bool gpu = fb_.usingGpu();  // menus drawn by the GPU too, not the slow CPU renderer
+#else
+    const bool gpu = false;
+#endif
+    if (hasScreen() && gpu) {
+        const int lp = link_.localPlayer();
+        texW_ = linked ? link_.engine().width(lp) : core_.width();
+        texH_ = linked ? link_.engine().height(lp) : core_.height();
+    } else if (hasScreen()) {
         const int lp = link_.localPlayer();
         const unsigned w = linked ? link_.engine().width(lp) : core_.width();
         const unsigned h = linked ? link_.engine().height(lp) : core_.height();
@@ -534,6 +570,7 @@ void App::render() {
 
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
+    if (SDL_HasGamepad()) ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_HasGamepad;  // buttons come as events
     ImGui::NewFrame();
     // Phones: keep the game, buttons and pages inside the safe area (clear of
     // the notch or camera cutout, the rounded corners and the home bar).
@@ -558,6 +595,27 @@ void App::render() {
     }
     drawUi();
     ImGui::Render();
+
+#if defined(PL_BRICK)
+    if (gpu) {
+        const uint32_t* px = nullptr;
+        Rect g{0, 0, 0, 0};
+        if (hasScreen()) {
+            const int lp = link_.localPlayer();
+            px = linked ? link_.engine().pixels(lp) : core_.pixels();
+            g = gameRect_;
+            const float s = g.w / float(texW_);
+            if (integerScale_ && s >= 1.0f) {
+                const float si = std::floor(s);
+                const float cx = g.x + g.w / 2, cy = g.y + g.h / 2;
+                g = {std::floor(cx - texW_ * si / 2), std::floor(cy - texH_ * si / 2), texW_ * si, texH_ * si};
+            }
+        }
+        fb_.gpu().drawFrame(px, int(texW_), int(texH_), filter_, g.x, g.y, g.w, g.h, ImGui::GetDrawData());
+        fb_.countGpuFrame();
+        return;
+    }
+#endif
 
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);

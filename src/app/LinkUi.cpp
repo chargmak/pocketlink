@@ -12,10 +12,42 @@
 
 #include <string>
 
+#if defined(PL_BRICK)
+#include <linux/wireless.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#endif
+
 namespace pl {
 
 namespace {
 constexpr uint64_t kNs = 1'000'000'000ull;
+
+#if defined(PL_BRICK)
+// The Brick's Wi-Fi dozes between packets to save power, which adds up to a few
+// hundred ms to every button exchange. Keep it awake while a link session runs.
+void brickWifiPowerSave(bool on) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return;
+    for (const char* ifname : {"wlan0", "wlan1"}) {
+        iwreq req;
+        std::memset(&req, 0, sizeof(req));
+        std::strncpy(req.ifr_name, ifname, IFNAMSIZ - 1);
+        req.u.power.disabled = on ? 0 : 1;
+        if (!on) req.u.power.flags = IW_POWER_ON;
+        const int rc = ioctl(fd, SIOCSIWPOWER, &req);
+        SDL_Log("wifi: %s power saving %s (%s)", ifname, on ? "on" : "off", rc == 0 ? "ok" : std::strerror(errno));
+    }
+    close(fd);
+    // Newer drivers only listen to nl80211; use iw when the system has it.
+    std::system(on ? "iw dev wlan0 set power_save on >/dev/null 2>&1"
+                   : "iw dev wlan0 set power_save off >/dev/null 2>&1");
+}
+#endif
 // Game Boy and GBA both refresh at 4194304 / 70224 Hz.
 constexpr double kLinkFps = 4194304.0 / 70224.0;
 }  // namespace
@@ -100,6 +132,13 @@ void App::pollLink() {
     auto now = link_.state();
     if (now != linkPrev_) {
         SDL_Log("link: state %d -> %d %s", int(linkPrev_), int(now), link_.error().c_str());
+#if defined(PL_BRICK)
+        {
+            const bool wasIdle = linkPrev_ == LinkSession::State::Idle || linkPrev_ == LinkSession::State::Ended;
+            const bool isIdle = now == LinkSession::State::Idle || now == LinkSession::State::Ended;
+            if (wasIdle != isIdle) brickWifiPowerSave(isIdle);
+        }
+#endif
         if (now == LinkSession::State::Playing) {
             // The engine has every console now; ours comes back after the session.
             core_.unload();

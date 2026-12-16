@@ -30,6 +30,8 @@ public:
     // draws the normal way.
     bool blitGame(const uint32_t* pixels, int w, int h, int filter = 0);  // filter needs the GPU
     bool usingGpu() const { return gl_.isOpen(); }
+    GlesOutput& gpu() { return gl_; }  // whole frames, menus included (see GlesOutput::drawFrame)
+    void countGpuFrame() { ++frames_; }
     void clear();  // blank the screen (on exit, so the launcher redraws cleanly)
     // Time spent copying to the screen and flipping since the last call (for the log).
     void takeStats(uint64_t* copyNs, uint64_t* flipNs, uint64_t* frames, uint64_t* bytes);
