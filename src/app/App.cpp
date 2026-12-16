@@ -325,8 +325,10 @@ void App::run() {
         pollSync();
         pollUpdates();
         render();
+        runLinkTicks();  // if render didn't (no picture this time)
         const uint64_t t2 = SDL_GetTicksNS();
-        perf(t1 - t0, t2 - t1);
+        perf(t1 - t0 + linkTickNs_, t2 - t1);
+        linkTickNs_ = 0;
 
         // Sleep until the next emulated frame is due.
         uint64_t now = SDL_GetTicksNS();
@@ -354,7 +356,7 @@ void App::perf(uint64_t emuNs, uint64_t drawNs) {
     const uint32_t frame = linkPlaying() ? link_.engine().frame(link_.localPlayer()) : core_.frameCount();
     SDL_Log("perf: %llu loops, emulation %.1f ms, drawing %.1f ms (max %.1f), %.1f game fps",
             (unsigned long long) perfLoops_, perfEmu_ / 1e6 / perfLoops_, perfDraw_ / 1e6 / perfLoops_,
-            perfMaxDraw_ / 1e6, (frame - perfFrame_) * 1e9 / double(now - perfSince_));
+            perfMaxDraw_ / 1e6, (frame >= perfFrame_ ? frame - perfFrame_ : frame) * 1e9 / double(now - perfSince_));
 #if defined(PL_BRICK)
     uint64_t copyNs = 0, flipNs = 0, frames = 0, bytes = 0;
     fb_.takeStats(&copyNs, &flipNs, &frames, &bytes);
@@ -591,6 +593,23 @@ void App::pushAudio() {
 
 void App::render() {
     const bool linked = linkPlaying();
+    // Linked: the next frames run on another thread while this picture is put
+    // on the screen, so draw from a copy of it.
+    const uint32_t* linkPx = nullptr;
+    if (linked) {
+        const int lp = link_.localPlayer();
+        linkFront_.assign(link_.engine().pixels(lp), link_.engine().pixels(lp) + 256 * 224);
+        linkPx = linkFront_.data();
+    }
+    // Runs the waiting linked frames alongside `present` (which must not touch
+    // link_ or the engine).
+    auto presentWithTicks = [&](auto&& present) {
+        if (!linked || !linkPendingTicks_) return present();
+        std::thread worker([this] { runLinkTicks(); });
+        auto r = present();
+        worker.join();
+        return r;
+    };
 #if defined(PL_BRICK)
     // Just playing, nothing drawn over the game: put the picture straight on
     // the screen. Much cheaper than the full renderer on the Brick's CPU,
@@ -603,8 +622,8 @@ void App::render() {
             const int lp = link_.localPlayer();
             const int w = static_cast<int>(linked ? link_.engine().width(lp) : core_.width());
             const int h = static_cast<int>(linked ? link_.engine().height(lp) : core_.height());
-            const uint32_t* px = linked ? link_.engine().pixels(lp) : core_.pixels();
-            if (fb_.blitGame(px, w, h, filter_)) {
+            const uint32_t* px = linked ? linkPx : core_.pixels();
+            if (presentWithTicks([&] { return fb_.blitGame(px, w, h, filter_); })) {
                 ++perfDirect_;
                 return;
             }
@@ -624,7 +643,7 @@ void App::render() {
         const int lp = link_.localPlayer();
         const unsigned w = linked ? link_.engine().width(lp) : core_.width();
         const unsigned h = linked ? link_.engine().height(lp) : core_.height();
-        const uint32_t* pixels = linked ? link_.engine().pixels(lp) : core_.pixels();
+        const uint32_t* pixels = linked ? linkPx : core_.pixels();
         if (!screen_ || texW_ != w || texH_ != h) {
             if (screen_) SDL_DestroyTexture(screen_);
             texW_ = w;
@@ -670,7 +689,7 @@ void App::render() {
         Rect g{0, 0, 0, 0};
         if (hasScreen()) {
             const int lp = link_.localPlayer();
-            px = linked ? link_.engine().pixels(lp) : core_.pixels();
+            px = linked ? linkPx : core_.pixels();
             g = gameRect_;
             const float s = g.w / float(texW_);
             if (integerScale_ && s >= 1.0f) {
@@ -679,7 +698,10 @@ void App::render() {
                 g = {std::floor(cx - texW_ * si / 2), std::floor(cy - texH_ * si / 2), texW_ * si, texH_ * si};
             }
         }
-        fb_.gpu().drawFrame(px, int(texW_), int(texH_), filter_, g.x, g.y, g.w, g.h, ImGui::GetDrawData());
+        presentWithTicks([&] {
+            fb_.gpu().drawFrame(px, int(texW_), int(texH_), filter_, g.x, g.y, g.w, g.h, ImGui::GetDrawData());
+            return true;
+        });
         fb_.countGpuFrame();
         return;
     }
@@ -717,10 +739,13 @@ void App::render() {
             }
         }
     }
-    ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer_);
-    debugScreenshot();
-    SDL_RenderPresent(renderer_);
-    fb_.present();
+    presentWithTicks([&] {
+        ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer_);
+        debugScreenshot();
+        SDL_RenderPresent(renderer_);
+        fb_.present();
+        return true;
+    });
 }
 
 void App::drawUi() {

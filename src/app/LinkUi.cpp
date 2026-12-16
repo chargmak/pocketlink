@@ -185,10 +185,14 @@ void App::stepLink() {
     // pausing here would freeze everyone else's game too.
     uint16_t keys = (mobile_ && showMenu_) ? 0 : static_cast<uint16_t>(input_.keys() | touch_.keys());
     // Catch up if this loop ran late (a slow frame shouldn't slow everyone down).
+    // The frames themselves run while this frame's picture is put on the
+    // screen (see render), so emulating and drawing overlap.
+    runLinkTicks();  // any left over (nothing was drawn last time)
     for (int i = 0; i < 3 && now >= nextFrameNs_; ++i) {
-        link_.tick(keys);
+        ++linkPendingTicks_;
         nextFrameNs_ += frameNs;
     }
+    linkPendingKeys_ = keys;
     linkWaitSinceNs_ = link_.waiting() ? (linkWaitSinceNs_ ? linkWaitSinceNs_ : now) : 0;
 
     int16_t buf[4096 * 2];
@@ -212,6 +216,21 @@ void App::stepLink() {
                 link_.engine().frame(link_.localPlayer()), link_.inputDelay(), link_.clockAdvantage(),
                 link_.waiting() ? "yes" : "no", link_.desynced() ? "OUT OF SYNC" : "in sync", pings.c_str());
     }
+}
+
+// Runs the frames stepLink asked for. Called on a worker thread from render()
+// while the main thread puts the last picture on the screen, or right away.
+void App::runLinkTicks() {
+    if (!linkPendingTicks_) return;
+    const uint64_t t0 = SDL_GetTicksNS();
+    for (; linkPendingTicks_ > 0; --linkPendingTicks_) {
+        if (!linkPlaying()) {
+            linkPendingTicks_ = 0;
+            break;
+        }
+        link_.tick(linkPendingKeys_);
+    }
+    linkTickNs_ += SDL_GetTicksNS() - t0;
 }
 
 // Writes this device's console save back to the game's save file (only if it changed).

@@ -42,6 +42,11 @@ public:
 private:
     void handleEvent(const SDL_Event& e);
     void debugPad();
+    void runLinkTicks();
+    int linkPendingTicks_ = 0;        // linked frames waiting to run (see render)
+    uint16_t linkPendingKeys_ = 0;
+    uint64_t linkTickNs_ = 0;         // time spent running them, for the perf log
+    std::vector<uint32_t> linkFront_;  // the picture being shown while the next frames run
     const std::string& gameLabel(const std::string& path);
     std::map<std::string, std::string> gameLabels_;
     void handleHotkey(const SDL_KeyboardEvent& k);
