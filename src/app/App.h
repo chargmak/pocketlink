@@ -5,6 +5,7 @@
 
 #include <deque>
 #include <memory>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,8 @@ public:
 private:
     void handleEvent(const SDL_Event& e);
     void debugPad();
+    const std::string& gameLabel(const std::string& path);
+    std::map<std::string, std::string> gameLabels_;
     void handleHotkey(const SDL_KeyboardEvent& k);
     void openRom(const std::string& path);
     void saveState();

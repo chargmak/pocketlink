@@ -1029,7 +1029,19 @@ std::string App::importRom(const std::string& uri) {
         toast(std::string("Can't read file: ") + SDL_GetError());
         return {};
     }
-    std::string dest = paths_.roms + displayName(uri);
+    // Name it like the player's file. Pickers sometimes only give a number
+    // ("msf:1000052491"); then name it after the game inside.
+    std::string name = contentDisplayName(uri);
+    if (name.empty()) name = displayName(uri);
+    if (!hasRomExtension(name)) {
+        std::string ext;
+        std::string title = romHeaderTitle(static_cast<const unsigned char*>(data), size, &ext);
+        if (!title.empty()) name = title + ext;
+        else if (!ext.empty()) name += ext;
+    }
+    for (char& c : name)
+        if (c == '/' || c == '\\' || c == ':') c = '_';
+    std::string dest = paths_.roms + name;
     bool ok = SDL_SaveFile(dest.c_str(), data, size);
     SDL_free(data);
     if (!ok) {

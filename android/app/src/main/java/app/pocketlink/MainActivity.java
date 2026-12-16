@@ -112,4 +112,19 @@ public class MainActivity extends SDLActivity {
             return "Installer failed: " + e.getMessage();
         }
     }
+
+    /** The file's own name for a file picker content:// URI (null if unknown). */
+    public static String displayName(String uri) {
+        android.database.Cursor c = null;
+        try {
+            c = org.libsdl.app.SDL.getContext().getContentResolver().query(
+                Uri.parse(uri), new String[] { android.provider.OpenableColumns.DISPLAY_NAME }, null, null, null);
+            if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getString(0);
+        } catch (Exception e) {
+            // fall through: the caller makes a name from the game itself
+        } finally {
+            if (c != null) c.close();
+        }
+        return null;
+    }
 }

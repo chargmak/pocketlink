@@ -56,6 +56,31 @@ bool App::beginPage(const char* title, bool* open) {
     return true;
 }
 
+// The name shown in the games list: the file name without its extension, or
+// the title inside the game when the file has no proper name (older Android
+// imports were named after a number from the file picker).
+const std::string& App::gameLabel(const std::string& path) {
+    auto it = gameLabels_.find(path);
+    if (it != gameLabels_.end()) return it->second;
+    std::string name = fileName(path);
+    // Older Android builds saved some games next to the roms folder as "roms<name>".
+    if (path.rfind(paths_.roms, 0) != 0 && path.rfind(paths_.data + "roms", 0) == 0 && name.rfind("roms", 0) == 0)
+        name = name.substr(4);
+    if (hasRomExtension(name)) {
+        name.resize(name.find_last_of('.'));
+    } else {
+        unsigned char head[0x150] = {};
+        size_t got = 0;
+        if (SDL_IOStream* io = SDL_IOFromFile(path.c_str(), "rb")) {
+            got = SDL_ReadIO(io, head, sizeof head);
+            SDL_CloseIO(io);
+        }
+        std::string title = romHeaderTitle(head, got);
+        if (!title.empty()) name = title;
+    }
+    return gameLabels_[path] = name;
+}
+
 bool App::closeTopPage() {
     for (bool* p : {&showSync_, &showUpdate_, &showAbout_, &showDisplay_, &showLink_, &showCheats_}) {
         if (*p) {
@@ -111,10 +136,7 @@ void App::drawMobileHome() {
         if (ImGui::Selectable("##g", false, 0, ImVec2(0, row))) requestOpen(r);
         ImGui::SameLine();
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (row - ImGui::GetTextLineHeight()) / 2);
-        std::string name = fileName(r);
-        size_t dot = name.find_last_of('.');
-        if (dot != std::string::npos && dot > 0) name.resize(dot);
-        ImGui::TextUnformatted(name.c_str());
+        ImGui::TextUnformatted(gameLabel(r).c_str());
         ImGui::PopID();
     }
     ImGui::EndChild();
