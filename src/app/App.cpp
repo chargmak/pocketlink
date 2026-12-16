@@ -34,6 +34,23 @@ const SDL_DialogFileFilter kRomFilters[] = {
 };
 }  // namespace
 
+#if !defined(PL_BRICK)
+namespace {
+// Everything SDL_Log writes also goes to log.txt in the app's folder (this
+// run only), so a problem can be sent to us with Help > Send log.
+std::FILE* gLogFile = nullptr;
+SDL_LogOutputFunction gDefaultLog = nullptr;
+void* gDefaultLogData = nullptr;
+void SDLCALL logToFile(void*, int category, SDL_LogPriority priority, const char* message) {
+    if (gDefaultLog) gDefaultLog(gDefaultLogData, category, priority, message);
+    if (gLogFile) {
+        std::fprintf(gLogFile, "%s\n", message);
+        std::fflush(gLogFile);
+    }
+}
+}  // namespace
+#endif
+
 #if defined(PL_BRICK)
 namespace {
 // The Brick's log goes to a file on the SD card. Write each line through at
@@ -85,6 +102,14 @@ bool App::init(int argc, char** argv) {
         showMenu_ = false;
     }
     paths_ = AppPaths::create();
+#if !defined(PL_BRICK)
+    if (!gLogFile) {
+        gLogFile = std::fopen((paths_.data + "log.txt").c_str(), "w");
+        SDL_GetLogOutputFunction(&gDefaultLog, &gDefaultLogData);
+        SDL_SetLogOutputFunction(logToFile, nullptr);
+        SDL_Log("PocketLink %s on %s", updater::currentVersion(), SDL_GetPlatform());
+    }
+#endif
     net::initPlatform();
     net::initWebSocketPlatform();
     sync_ = std::make_unique<SaveSync>(paths_.data + "sync.json");
@@ -845,11 +870,11 @@ void App::drawUi() {
             ImGui::TextWrapped("Optional BIOS files go in: %s (gba_bios.bin, gb_bios.bin, gbc_bios.bin)",
                                paths_.bios.c_str());
         }
-        if (handheld_) {
+        {
             ImGui::Separator();
             if (logSend_.valid()) {
                 ImGui::TextUnformatted("Sending the log...");
-            } else if (ImGui::Button("Send log")) {
+            } else if (handheld_ ? ImGui::Button("Send log") : button("Send log")) {
                 sendLog();
             }
             if (!logResult_.empty()) {
@@ -1293,8 +1318,8 @@ void App::startUpdateCheck(bool manual) {
     });
 }
 
-// Handhelds: send log.txt to our server so it can be read without taking out
-// the SD card. The player passes on the short code shown.
+// Sends log.txt to our server so a problem can be looked at from afar (on the
+// Brick without taking out the SD card). The player passes on the short code shown.
 void App::sendLog() {
     std::string server = serverUrl();
     std::string path = paths_.data + "log.txt";

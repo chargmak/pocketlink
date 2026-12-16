@@ -201,6 +201,17 @@ void App::stepLink() {
         linkNextSaveNs_ = now + 15 * kNs;
         writeLinkSave(false);
     }
+
+    // A line in the log every 10 s, so a report of a dropped link can be traced.
+    if (now >= linkNextLogNs_ || link_.desynced() != linkLoggedDesync_) {
+        linkNextLogNs_ = now + 10 * kNs;
+        linkLoggedDesync_ = link_.desynced();
+        std::string pings;
+        for (const auto& p : link_.peers()) pings += " " + p.name + "=" + std::to_string(p.pingMs) + "ms";
+        SDL_Log("link: frame %u, delay %d, ahead %.1f, waiting %s, %s, ping%s",
+                link_.engine().frame(link_.localPlayer()), link_.inputDelay(), link_.clockAdvantage(),
+                link_.waiting() ? "yes" : "no", link_.desynced() ? "OUT OF SYNC" : "in sync", pings.c_str());
+    }
 }
 
 // Writes this device's console save back to the game's save file (only if it changed).

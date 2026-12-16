@@ -212,6 +212,8 @@ private:
     std::vector<uint8_t> linkLastSave_;
     uint64_t linkNextSaveNs_ = 0;
     uint64_t linkWaitSinceNs_ = 0;
+    uint64_t linkNextLogNs_ = 0;
+    bool linkLoggedDesync_ = false;
 
     SDL_Mutex* pendingLock_ = nullptr;
     std::string pendingOpen_;
