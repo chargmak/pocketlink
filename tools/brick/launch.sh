@@ -17,6 +17,8 @@ echo performance > "$GOV" 2>/dev/null
 
 # Exit code 42 = an update was installed: start the new version.
 while :; do
+    # Keep the last run's log too: players often restart before sending it.
+    [ -f "$PL_DATA_DIR/log.txt" ] && mv -f "$PL_DATA_DIR/log.txt" "$PL_DATA_DIR/log-previous.txt"
     ./pocketlink > "$PL_DATA_DIR/log.txt" 2>&1
     [ $? -eq 42 ] || break
 done

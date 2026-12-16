@@ -104,6 +104,8 @@ bool App::init(int argc, char** argv) {
     paths_ = AppPaths::create();
 #if !defined(PL_BRICK)
     if (!gLogFile) {
+        // Keep the last run's log too: players often restart before sending it.
+        SDL_RenamePath((paths_.data + "log.txt").c_str(), (paths_.data + "log-previous.txt").c_str());
         gLogFile = std::fopen((paths_.data + "log.txt").c_str(), "w");
         SDL_GetLogOutputFunction(&gDefaultLog, &gDefaultLogData);
         SDL_SetLogOutputFunction(logToFile, nullptr);
@@ -1376,11 +1378,19 @@ void App::sendLog() {
     std::string path = paths_.data + "log.txt";
     logResult_.clear();
     std::fflush(stderr);
-    logSend_ = std::async(std::launch::async, [server, path] {
-        std::ifstream f(path, std::ios::binary);
-        std::stringstream ss;
-        ss << f.rdbuf();
-        std::string text = ss.str();
+    const std::string previous = paths_.data + "log-previous.txt";
+    logSend_ = std::async(std::launch::async, [server, path, previous] {
+        auto read = [](const std::string& p) {
+            std::ifstream f(p, std::ios::binary);
+            std::stringstream ss;
+            ss << f.rdbuf();
+            return ss.str();
+        };
+        std::string text = read(path), before = read(previous);
+        if (!before.empty()) {
+            if (before.size() > 240 * 1024) before = before.substr(before.size() - 240 * 1024);
+            text = "=== previous run ===\n" + before + "\n=== this run ===\n" + text;
+        }
         if (text.empty()) return std::string("error: the log is empty");
         if (text.size() > 500 * 1024) text = text.substr(text.size() - 500 * 1024);
         net::Request r;
