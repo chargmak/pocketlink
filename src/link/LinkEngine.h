@@ -29,9 +29,13 @@ public:
     LinkEngine& operator=(const LinkEngine&) = delete;
 
     // All players must be the same family (all GB/GBC, or all GBA). GB: 2 players, GBA: 2-4.
-    // rtcEpochMs: shared clock start so games with a clock (Pokemon Gold/Silver/Crystal) agree.
+    // rtcWallMs: the host's local date and time when the session starts, written
+    // as if it were UTC (wallClockNowMs). Every console on every device gets this
+    // same clock whatever the device's time zone, so games with a clock
+    // (Pokemon Gold/Silver/Crystal, Ruby/Sapphire/Emerald) agree.
     // inputDelay: frames of button delay; frames before it use "no buttons" for everyone.
-    bool start(const std::vector<LinkPlayerSetup>& players, int64_t rtcEpochMs, int inputDelay,
+    static int64_t wallClockNowMs();
+    bool start(const std::vector<LinkPlayerSetup>& players, int64_t rtcWallMs, int inputDelay,
                std::string* error);
     void stop();
     bool running() const { return !players_.empty(); }

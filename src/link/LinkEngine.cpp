@@ -1,7 +1,9 @@
 #include "link/LinkEngine.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <deque>
 
 #include <mgba/core/blip_buf.h>
@@ -138,10 +140,30 @@ void lsUnload(mLockstep* l, int id) {
 
 }  // namespace
 
+namespace {
+// How far this device's local time is ahead of UTC at the moment t.
+int64_t utcOffsetSeconds(time_t t) {
+    std::tm local{};
+#if defined(_WIN32)
+    localtime_s(&local, &t);
+    return static_cast<int64_t>(_mkgmtime(&local)) - static_cast<int64_t>(t);
+#else
+    localtime_r(&t, &local);
+    return static_cast<int64_t>(timegm(&local)) - static_cast<int64_t>(t);
+#endif
+}
+}  // namespace
+
+int64_t LinkEngine::wallClockNowMs() {
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch()).count();
+    return now + utcOffsetSeconds(static_cast<time_t>(now / 1000)) * 1000;
+}
+
 LinkEngine::LinkEngine() : impl_(std::make_unique<Impl>()) {}
 LinkEngine::~LinkEngine() { stop(); }
 
-bool LinkEngine::start(const std::vector<LinkPlayerSetup>& setups, int64_t rtcEpochMs, int inputDelay,
+bool LinkEngine::start(const std::vector<LinkPlayerSetup>& setups, int64_t rtcWallMs, int inputDelay,
                        std::string* error) {
     stop();
     auto fail = [&](const std::string& msg) {
@@ -150,6 +172,11 @@ bool LinkEngine::start(const std::vector<LinkPlayerSetup>& setups, int64_t rtcEp
         return false;
     };
     if (setups.size() < 2) return fail("a link needs at least 2 players");
+    // mGBA turns the GBA cartridge clock into a date with this device's time
+    // zone (localtime). Shift it so every device lands on the same date: two
+    // players in different time zones would otherwise see different clocks,
+    // and their games would drift apart at once (Pokemon Emerald).
+    const int64_t rtcEpochMs = rtcWallMs - utcOffsetSeconds(static_cast<time_t>(rtcWallMs / 1000)) * 1000;
 
     impl_->players = &players_;
     for (size_t i = 0; i < setups.size(); ++i) {

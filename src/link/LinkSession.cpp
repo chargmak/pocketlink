@@ -603,9 +603,7 @@ void LinkSession::start() {
     // plus jitter.
     int frames = static_cast<int>(std::ceil((worst / 2.0 + 25.0) / kFrameMs));
     delay_ = std::clamp(frames, 3, 20);
-    epochMs_ = static_cast<int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                        std::chrono::system_clock::now().time_since_epoch())
-                                        .count());
+    epochMs_ = LinkEngine::wallClockNowMs();  // the host's local time; see LinkEngine::start
     order_.clear();
     incoming_.clear();
     for (const auto& [slot, p] : peers_) {

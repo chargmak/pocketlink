@@ -12,6 +12,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <iterator>
 #include <random>
@@ -47,8 +48,34 @@ int main(int argc, char** argv) {
     std::vector<LinkPlayerSetup> setup(n);
     for (auto& s : setup) s.rom = rom;
 
-    LinkEngine a, b;
     std::string err;
+    // Devices in different time zones must give the games the same date and
+    // time: mGBA turns the GBA clock into a date with the device's time zone.
+    {
+        auto dateIn = [&](const char* tz, int* hour, int* day) {
+            setenv("TZ", tz, 1);
+            tzset();
+            LinkEngine e;
+            if (!e.start(setup, 1700000000000LL, kDelay, &err)) return false;
+            mCore* c = e.core(0);
+            time_t t = c->rtc.d.unixTime(&c->rtc.d);
+            std::tm d{};
+            localtime_r(&t, &d);  // what mGBA's GBA clock does
+            *hour = d.tm_hour;
+            *day = d.tm_mday;
+            return true;
+        };
+        int h1, d1, h2, d2, h3, d3;
+        if (!dateIn("Europe/Brussels", &h1, &d1) || !dateIn("Europe/Athens", &h2, &d2) ||
+            !dateIn("America/New_York", &h3, &d3))
+            return fail(err.c_str());
+        unsetenv("TZ");
+        tzset();
+        std::printf("game clock: %d:xx day %d / %d:xx day %d / %d:xx day %d\n", h1, d1, h2, d2, h3, d3);
+        if (h1 != h2 || d1 != d2 || h1 != h3 || d1 != d3) return fail("time zones give the games different clocks");
+    }
+
+    LinkEngine a, b;
     if (!a.start(setup, 1700000000000LL, kDelay, &err)) return fail(err.c_str());
     if (!b.start(setup, 1700000000000LL, kDelay, &err)) return fail(err.c_str());
 
