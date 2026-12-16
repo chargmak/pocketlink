@@ -235,13 +235,44 @@
   <section id="saves" class="section saves" aria-labelledby="saves-title">
     <div class="wrap">
       <h2 id="saves-title">Your saves, on every device</h2>
-      <p class="section-lede">Start on the PC, keep going on the bus. Save sync copies your in-game saves between your own devices.</p>
+      <p class="section-lede">Start on the PC, keep going on the bus. Save sync copies your in-game saves between your own devices. Save states stay on the device that made them.</p>
       <ol class="steps steps-wide">
-        <li><h4>Turn it on</h4><p>On your first device, open <b>Save sync</b> and choose <b>Create my save account</b>. There's no email or password.</p></li>
-        <li><h4>Get a pairing code</h4><p>On that device, choose <b>Get a pairing code</b>. It works for 10 minutes.</p></li>
-        <li><h4>Add your other devices</h4><p>On the next device, open <b>Save sync</b>, type the code and choose <b>Join</b>. Do this once for each device.</p></li>
+        <li><h4>Turn it on once</h4><p>On your main device (the PC is easiest), open <b>Save sync</b> and choose <b>Create my save account</b>. There's no email or password.</p></li>
+        <li><h4>Get a pairing code</h4><p>On that device, open <b>Save sync</b> again and choose <b>Get a pairing code</b>. It works for 10 minutes.</p></li>
+        <li><h4>Add your other devices</h4><p>On the new device, open <b>Save sync</b>, type the code and choose <b>Join</b>. Each device only needs this once.</p></li>
       </ol>
-      <p class="aside">If two devices changed the same save, PocketLink asks which one to keep instead of guessing.</p>
+
+      <div class="where">
+        <h3>Where to find Save sync</h3>
+        <dl>
+          <div><dt>Windows PC</dt><dd>In the <b>File</b> menu, choose <b>Save sync</b>. Press <kbd>Esc</kbd> if the menu is hidden.</dd></div>
+          <div><dt>Android and iPhone</dt><dd>The <b>Save sync</b> button on the home screen.</dd></div>
+          <div><dt>TrimUI Brick</dt><dd>In the game menu.</dd></div>
+        </dl>
+      </div>
+
+      <div class="sync-more">
+        <div class="switch-card">
+          <h3>Switching devices</h3>
+          <ol class="mini-steps">
+            <li>Save in the game.</li>
+            <li>Go back to the game list and stay online for a few seconds.</li>
+            <li>When Save sync says <b>Synced</b>, open the game on the other device.</li>
+          </ol>
+          <p class="switch-note">PocketLink downloads the newest save before the game starts. While you play, it uploads every 2 minutes if the save changed, and again when you close the game, switch games or leave the app.</p>
+        </div>
+        <div class="tips">
+          <h3>So you never lose progress</h3>
+          <ul>
+            <li>Use the exact same game file on every device. A different version or a hack counts as a different game.</li>
+            <li>Don't play the same game on two devices at once, or on a device that's offline.</li>
+            <li>On the Brick, keep Wi-Fi on when you close a game, so the save gets uploaded.</li>
+            <li>The first time a device that already has its own save syncs, it asks which save to keep. Pick the one with more progress.</li>
+            <li>If it ever asks <b>Which save do you want?</b>, pick your newest progress. The other one is kept in <code>saves/backups</code>, so nothing is lost.</li>
+            <li>After a link session with friends, your save from the session goes into your own save and syncs like any other.</li>
+          </ul>
+        </div>
+      </div>
     </div>
   </section>
 
