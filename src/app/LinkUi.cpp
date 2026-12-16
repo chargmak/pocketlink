@@ -131,7 +131,8 @@ void App::pollLink() {
     link_.update();
     auto now = link_.state();
     if (now != linkPrev_) {
-        SDL_Log("link: state %d -> %d %s", int(linkPrev_), int(now), link_.error().c_str());
+        SDL_Log("link: state %d -> %d %s%s", int(linkPrev_), int(now), link_.error().c_str(),
+                now == LinkSession::State::Playing && link_.engine().wirelessAdapter() ? " (Wireless Adapter)" : "");
 #if defined(PL_BRICK)
         {
             const bool wasIdle = linkPrev_ == LinkSession::State::Idle || linkPrev_ == LinkSession::State::Ended;
@@ -433,6 +434,17 @@ void App::drawLinkPage() {
             ImGui::BulletText("%s", line.c_str());
         }
         ImGui::Spacing();
+        bool allGba = true;
+        for (const auto& p : link_.peers()) allGba = allGba && p.hasHello && p.gba;
+        if (link_.isHost() && allGba) {
+            bool wireless = link_.wireless();
+            if (ImGui::Checkbox("Wireless Adapter", &wireless)) link_.setWireless(wireless);
+            ImGui::TextDisabled(wireless ? "Everyone's game gets a Wireless Adapter instead of a link cable. In Pokemon "
+                                           "FireRed, LeafGreen and Emerald, that opens the Union Room."
+                                         : "Plug a Wireless Adapter into everyone's game instead of a link cable "
+                                           "(Pokemon FireRed, LeafGreen and Emerald: Union Room).");
+            ImGui::Spacing();
+        }
         if (link_.isHost()) {
             std::string why;
             bool ok = link_.canStart(&why);
@@ -452,6 +464,7 @@ void App::drawLinkPage() {
     } else if (state == LinkSession::State::Playing) {
         ImGui::Text(link_.lan() ? "Linked on this %s: session %s" : "Linked: session %s",
                     link_.lan() ? (mobile_ ? "Wi-Fi" : "network") : link_.code().c_str(), link_.code().c_str());
+        if (link_.engine().wirelessAdapter()) ImGui::TextDisabled("Wireless Adapter plugged in");
         if (button("Leave session")) {
             linkEnded_.clear();
             finishLink();

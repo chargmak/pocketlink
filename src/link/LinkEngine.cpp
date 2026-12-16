@@ -1,4 +1,5 @@
 #include "link/LinkEngine.h"
+#include "link/WirelessAdapter.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -41,6 +42,7 @@ struct LinkEngine::Impl {
     mPlatform platform = mPLATFORM_NONE;
     GBSIOLockstep gb{};
     GBASIOLockstep gba{};
+    WirelessHub wireless;
     mLockstep* lockstep() { return platform == mPLATFORM_GB ? &gb.d : &gba.d; }
     std::vector<std::unique_ptr<Player>>* players = nullptr;
     // Lockstep ids are the link-cable positions, not our player numbers: on a
@@ -225,6 +227,17 @@ bool LinkEngine::start(const std::vector<LinkPlayerSetup>& setups, int64_t rtcWa
     if (impl_->platform == mPLATFORM_GB && n > 2) return fail("Game Boy games link 2 players");
     if (n > 4) return fail("at most 4 players");
 
+    if (wireless_ && impl_->platform == mPLATFORM_GBA) {
+        // Each console gets its own adapter; they run independently and meet in the hub.
+        for (auto& p : players_) {
+            impl_->wireless.attach(static_cast<GBA*>(p->core->board));
+            p->inputs.assign(static_cast<size_t>(inputDelay), 0);
+        }
+        setAudioRate(audioRate_);
+        return true;
+    }
+    if (wireless_) return fail("the Wireless Adapter is for GBA games");
+    usingLockstep_ = true;
     mLockstep* l = impl_->lockstep();
     if (impl_->platform == mPLATFORM_GB) GBSIOLockstepInit(&impl_->gb);
     else GBASIOLockstepInit(&impl_->gba);
@@ -258,8 +271,9 @@ bool LinkEngine::start(const std::vector<LinkPlayerSetup>& setups, int64_t rtcWa
 
 void LinkEngine::stop() {
     if (players_.empty()) return;
+    impl_->wireless.detachAll();
     for (auto& p : players_) {
-        if (!p->core) continue;
+        if (!p->core || !usingLockstep_) continue;
         if (impl_->platform == mPLATFORM_GB) {
             GBSIOSetDriver(&static_cast<GB*>(p->core->board)->sio, nullptr);
         } else if (impl_->platform == mPLATFORM_GBA) {
@@ -275,7 +289,8 @@ void LinkEngine::stop() {
         p->core->deinit(p->core);
         p->core = nullptr;
     }
-    if (impl_->platform != mPLATFORM_NONE) mLockstepDeinit(impl_->lockstep());
+    if (usingLockstep_) mLockstepDeinit(impl_->lockstep());
+    usingLockstep_ = false;
     players_.clear();
     impl_->platform = mPLATFORM_NONE;
 }

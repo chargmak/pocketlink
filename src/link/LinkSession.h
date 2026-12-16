@@ -89,6 +89,10 @@ public:
     int mySlot() const { return mySlot_; }
     bool canStart(std::string* why) const;
     void start();                       // host only, in the lobby
+    // Host, in the lobby, GBA games only: every console gets a Wireless
+    // Adapter instead of a link cable (sent to everyone with the start).
+    void setWireless(bool on) { wireless_ = on; }
+    bool wireless() const { return wireless_; }
     float transferProgress() const;     // 0..1 while Transferring
     int inputDelay() const { return delay_; }
     bool desynced() const { return desynced_; }
@@ -156,6 +160,7 @@ private:
     bool startPending_ = false;
     int64_t epochMs_ = 0;
     int delay_ = 4;
+    bool wireless_ = false;
     struct Incoming {
         std::vector<uint8_t> rom, save;
         uint32_t romGot = 0, saveGot = 0;

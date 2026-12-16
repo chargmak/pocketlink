@@ -272,6 +272,7 @@ void LinkSession::leave() {
     mySlot_ = -1;
     localPlayer_ = -1;
     desynced_ = false;
+    wireless_ = false;
     advantage_ = 0;
     clockInit_ = false;
     clockFrame_ = 0;
@@ -520,7 +521,9 @@ void LinkSession::handleBinary(const std::vector<uint8_t>& m) {
         int n = r.u8();
         std::vector<int> order;
         for (int i = 0; i < n; ++i) order.push_back(r.u8());
+        const bool wireless = (r.u8() & 1) != 0;
         if (!r.ok) break;
+        wireless_ = wireless;
         order_ = order;
         // Files may arrive before we know everyone's game: keep them.
         incoming_.clear();
@@ -618,6 +621,8 @@ void LinkSession::start() {
     w.u8(static_cast<uint8_t>(delay_));
     w.u8(static_cast<uint8_t>(order_.size()));
     for (int s : order_) w.u8(static_cast<uint8_t>(s));
+    if (!game_.gba) wireless_ = false;
+    w.u8(wireless_ ? 1 : 0);
     sendBin(kAll, kStart, w.b);
     beginTransfer();
 }
@@ -687,6 +692,7 @@ void LinkSession::maybeStartEngine() {
     }
     incoming_.clear();
     std::string err;
+    engine_.setWirelessAdapter(wireless_);
     if (!engine_.start(setups, epochMs_, delay_, &err)) {
         end("Couldn't start the game: " + err);
         return;

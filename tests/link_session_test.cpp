@@ -31,6 +31,10 @@ int main(int argc, char** argv) {
     const std::string server = argv[1];
     const int n = argc > 3 ? std::atoi(argv[3]) : 2;
     const bool lan = argc > 4 && std::string(argv[4]) == "lan";
+    // "wireless": a Wireless Adapter for everyone, with the librfu test game
+    // (tools/rfutest): byte 0xBE = player number, 0xBF = players joining the host.
+    bool wireless = false;
+    for (int i = 4; i < argc; ++i) wireless = wireless || std::string(argv[i]) == "wireless";
     std::ifstream f(argv[2], std::ios::binary);
     std::vector<uint8_t> rom((std::istreambuf_iterator<char>(f)), {});
     if (rom.empty()) return fail("can't read ROM");
@@ -42,6 +46,10 @@ int main(int argc, char** argv) {
         LinkGame g;
         g.rom = rom;
         if (i == 1) g.rom.back() ^= 0x5A;  // different "game" -> must be sent over
+        if (wireless) {
+            g.rom[0xBE] = static_cast<uint8_t>(i);
+            g.rom[0xBF] = static_cast<uint8_t>(n - 1);
+        }
         g.crc = static_cast<uint32_t>(std::hash<std::string>()(std::string(g.rom.begin(), g.rom.end())));
         g.gba = gba;
         g.title = "Test " + std::to_string(i + 1);
@@ -112,6 +120,7 @@ int main(int argc, char** argv) {
         if (late.error().find("same PocketLink version") == std::string::npos) return fail("version check");
     }
 
+    if (wireless) s[0]->setWireless(true);
     s[0]->start();
     if (!pump([&] {
             for (auto& x : s) if (x->state() != LinkSession::State::Playing) return false;
@@ -146,7 +155,16 @@ int main(int argc, char** argv) {
         auto sav = s[i]->engine().saveData(0);
         if (!gba && !sav.empty() && sav[0] != 0xAB) return fail("host save didn't arrive");
     }
-    if (gba) {
+    if (wireless) {
+        for (int i = 0; i < n; ++i)
+            if (!s[i]->engine().wirelessAdapter()) return fail("a device didn't plug in the Wireless Adapter");
+        mCore* c = s[0]->engine().core(0);
+        for (int slot = 0; slot < n - 1; ++slot) {
+            uint32_t got = c->rawRead32(c, 0x02000000 + 4 * (15 + slot), -1);  // recvCountFrom[slot]
+            std::printf("host got %u messages from wireless slot %d\n", got, slot);
+            if (got < 300) return fail("the Wireless Adapters didn't carry the data");
+        }
+    } else if (gba) {
         mCore* c = s[0]->engine().core(0);
         int good = 0;
         for (int r = 0; r < 200; ++r) {

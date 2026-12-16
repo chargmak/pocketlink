@@ -35,6 +35,11 @@ public:
     // (Pokemon Gold/Silver/Crystal, Ruby/Sapphire/Emerald) agree.
     // inputDelay: frames of button delay; frames before it use "no buttons" for everyone.
     static int64_t wallClockNowMs();
+    // GBA only: instead of a link cable, give every console a Wireless Adapter
+    // (Pokemon FireRed/LeafGreen/Emerald Union Room and wireless trades/battles).
+    // Set before start().
+    void setWirelessAdapter(bool on) { wireless_ = on; }
+    bool wirelessAdapter() const { return wireless_; }
     bool start(const std::vector<LinkPlayerSetup>& players, int64_t rtcWallMs, int inputDelay,
                std::string* error);
     void stop();
@@ -82,6 +87,8 @@ private:
     std::vector<std::unique_ptr<Player>> players_;
     std::unique_ptr<Impl> impl_;
     int audioPlayer_ = 0;
+    bool wireless_ = false;
+    bool usingLockstep_ = false;
     int audioRate_ = 48000;
 };
 

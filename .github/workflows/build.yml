@@ -151,7 +151,7 @@ jobs:
           PUB=$(node -e 'const c=require("crypto");const {publicKey,privateKey}=c.generateKeyPairSync("ed25519");require("fs").writeFileSync("/tmp/testkey.pem",privateKey.export({type:"pkcs8",format:"pem"}));console.log(publicKey.export({type:"spki",format:"der"}).subarray(-32).toString("hex"))')
           cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DPL_UPDATE_PUBKEY=$PUB \
             -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_UNIX_CONSOLE_BUILD=ON
-          cmake --build build --target core_smoke save_apply sync_test update_test link_test link_session_test --parallel
+          cmake --build build --target core_smoke save_apply sync_test update_test link_test link_session_test wireless_test --parallel
       - name: Fetch public test ROMs
         run: |
           mkdir roms
@@ -176,6 +176,16 @@ jobs:
           ./build/link_test roms/cpu_instrs.gb 2 any-rom
           ./build/link_test roms/race.gb 2 any-rom
           ./build/link_test roms/arm.gba 4 any-rom
+      - name: Wireless Adapter tests
+        run: |
+          # A test game built on Pokemon's wireless library (fetched from pret/pokeemerald).
+          python3 -m venv /tmp/rfuzig && /tmp/rfuzig/bin/pip install --quiet ziglang==0.17.1
+          printf '#!/bin/sh\nexec /tmp/rfuzig/bin/python -m ziglang "$@"\n' > /tmp/rfuzig/zig && chmod +x /tmp/rfuzig/zig
+          ZIG=/tmp/rfuzig/zig tools/rfutest/build.sh roms/rfutest.gba 1026
+          ZIG=/tmp/rfuzig/zig tools/rfutest/build.sh roms/rfutest1024.gba 1024
+          ./build/wireless_test roms/rfutest.gba 2
+          ./build/wireless_test roms/rfutest.gba 4
+          ./build/wireless_test roms/rfutest1024.gba 3
       - name: Sync end-to-end test
         run: |
           cd server && (npm ci || npm install) && cd ..
@@ -190,6 +200,8 @@ jobs:
           # Same Wi-Fi: the host runs the room itself; the others find it by code
           PL_DEBUG_LAN_ADDR=127.0.0.1 ./build/link_session_test http://localhost:8787 tests/link_gba.gba 2 lan
           PL_DEBUG_LAN_ADDR=127.0.0.1 ./build/link_session_test http://localhost:8787 tests/link_gba.gba 4 lan
+          ./build/link_session_test http://localhost:8787 roms/rfutest.gba 4 online wireless
+          PL_DEBUG_LAN_ADDR=127.0.0.1 ./build/link_session_test http://localhost:8787 roms/rfutest.gba 2 lan wireless
           (cd server && BASE=http://localhost:8787 node --test test/link.test.js)
 
       - name: Update client test
