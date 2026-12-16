@@ -51,6 +51,8 @@ int main(int argc, char** argv) {
     std::string err;
     // Devices in different time zones must give the games the same date and
     // time: mGBA turns the GBA clock into a date with the device's time zone.
+    // (Checked where TZ can be switched at run time: Linux CI.)
+#if !defined(_WIN32)
     {
         auto dateIn = [&](const char* tz, int* hour, int* day) {
             setenv("TZ", tz, 1);
@@ -74,6 +76,7 @@ int main(int argc, char** argv) {
         std::printf("game clock: %d:xx day %d / %d:xx day %d / %d:xx day %d\n", h1, d1, h2, d2, h3, d3);
         if (h1 != h2 || d1 != d2 || h1 != h3 || d1 != d3) return fail("time zones give the games different clocks");
     }
+#endif
 
     LinkEngine a, b;
     if (!a.start(setup, 1700000000000LL, kDelay, &err)) return fail(err.c_str());
