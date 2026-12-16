@@ -59,6 +59,10 @@ public:
 
     // Sound comes from one console (the local player's); the others are muted.
     void setAudioPlayer(int player) { audioPlayer_ = player; }
+    // Only this player's console draws its picture; the others skip drawing
+    // (nobody sees them, and it doesn't change how their games run). Roughly
+    // halves the work for each extra console. -1 = everyone draws.
+    void setShownPlayer(int player);
     void setAudioRate(int hz);
     size_t readAudio(int16_t* out, size_t maxFrames);  // interleaved stereo
 

@@ -693,6 +693,7 @@ void LinkSession::maybeStartEngine() {
     }
     localPlayer_ = playerOf(mySlot_);
     engine_.setAudioPlayer(localPlayer_);
+    engine_.setShownPlayer(localPlayer_);
     for (auto& [player, list] : earlyInputs_) {
         for (auto& [frame, keys] : list) {
             if (frame == engine_.inputsKnown(player)) engine_.addInput(player, frame, keys);

@@ -343,6 +343,22 @@ bool LinkEngine::advance(uint32_t limit) {
     return any;
 }
 
+void LinkEngine::setShownPlayer(int player) {
+    constexpr int kNever = 1 << 30;  // frames between drawn pictures
+    for (auto& p : players_) {
+        const int skip = (player < 0 || p->id == player) ? 0 : kNever;
+        if (impl_->platform == mPLATFORM_GB) {
+            GB* gb = static_cast<GB*>(p->core->board);
+            gb->video.frameskip = skip;
+            gb->video.frameskipCounter = skip;
+        } else {
+            GBA* gba = static_cast<GBA*>(p->core->board);
+            gba->video.frameskip = skip;
+            gba->video.frameskipCounter = skip;
+        }
+    }
+}
+
 void LinkEngine::setAudioRate(int hz) {
     audioRate_ = hz;
     for (auto& p : players_) {
