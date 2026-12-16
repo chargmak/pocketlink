@@ -40,6 +40,7 @@ public:
 
 private:
     void handleEvent(const SDL_Event& e);
+    void debugPad();
     void handleHotkey(const SDL_KeyboardEvent& k);
     void openRom(const std::string& path);
     void saveState();

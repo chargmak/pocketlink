@@ -204,7 +204,8 @@ bool App::init(int argc, char** argv) {
         showCheats_ = p == "cheats";
         showAbout_ = p == "help";
         if (p.rfind("link", 0) == 0) openLinkPage();
-        if (p == "keyboard" || p == "keyboard-name") {  // handheld on-screen keyboard
+        if (p == "keyboard" || p == "keyboard-name") {  // handheld on-screen keyboard, over the Link page
+            openLinkPage();
             osk_.open = true;
             osk_.buf = p == "keyboard" ? linkCode_ : playerName_;
             osk_.size = p == "keyboard" ? sizeof(linkCode_) : sizeof(playerName_);
@@ -260,10 +261,48 @@ void App::requestOpen(const std::string& path) {
     SDL_UnlockMutex(pendingLock_);
 }
 
+// Tests: PL_DEBUG_PAD="right,right,down,a" presses controller buttons, one
+// every few frames, as if someone held a controller (handheld menus, keyboard).
+void App::debugPad() {
+    static const char* list = SDL_getenv("PL_DEBUG_PAD");
+    static int loop = 0;
+    static size_t pos = 0;
+    static int held = -1;
+    if (!list) return;
+    ++loop;
+    auto push = [](int button, bool down) {
+        SDL_Event ev{};
+        ev.type = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+        ev.gbutton.button = static_cast<Uint8>(button);
+        ev.gbutton.down = down;
+        SDL_PushEvent(&ev);
+    };
+    if (held >= 0 && loop % 8 == 3) {
+        push(held, false);
+        held = -1;
+    }
+    if (loop < 20 || loop % 8 != 0 || !list[pos]) return;
+    std::string name;
+    while (list[pos] && list[pos] != ',') name += list[pos++];
+    if (list[pos] == ',') ++pos;
+    // Handheld names: a = right face button, b = bottom (Nintendo layout, like the Brick).
+    static const std::pair<const char*, int> names[] = {
+        {"up", SDL_GAMEPAD_BUTTON_DPAD_UP},     {"down", SDL_GAMEPAD_BUTTON_DPAD_DOWN},
+        {"left", SDL_GAMEPAD_BUTTON_DPAD_LEFT}, {"right", SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
+        {"a", SDL_GAMEPAD_BUTTON_EAST},         {"b", SDL_GAMEPAD_BUTTON_SOUTH},
+        {"start", SDL_GAMEPAD_BUTTON_START}};
+    for (const auto& [n, b] : names)
+        if (name == n) {
+            push(b, true);
+            held = b;
+        }
+}
+
 void App::run() {
     nextFrameNs_ = SDL_GetTicksNS();
     while (running_) {
         SDL_Event e;
+        debugPad();
         while (SDL_PollEvent(&e)) handleEvent(e);
 
         std::string pending;
@@ -595,7 +634,7 @@ void App::render() {
 
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui_ImplSDL3_NewFrame();
-    if (SDL_HasGamepad()) ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_HasGamepad;  // buttons come as events
+    if (SDL_HasGamepad() || SDL_getenv("PL_DEBUG_PAD")) ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_HasGamepad;  // buttons come as events
     ImGui::NewFrame();
     // Phones: keep the game, buttons and pages inside the safe area (clear of
     // the notch or camera cutout, the rounded corners and the home bar).

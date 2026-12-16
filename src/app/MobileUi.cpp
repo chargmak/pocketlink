@@ -39,7 +39,9 @@ bool App::beginPage(const char* title, bool* open) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(pageSize());
-    ImGui::SetNextWindowFocus();
+    // The on-screen keyboard sits on top of the page and takes the controller.
+    // Taking focus back here every frame would cancel each D-pad move there.
+    if (!osk_.open) ImGui::SetNextWindowFocus();
     std::string id = std::string("##page_") + title;
     ImGui::Begin(id.c_str(), nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
