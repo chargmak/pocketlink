@@ -34,39 +34,42 @@ const SDL_DialogFileFilter kRomFilters[] = {
 };
 }  // namespace
 
-#if !defined(PL_BRICK)
 namespace {
-// Everything SDL_Log writes also goes to log.txt in the app's folder (this
-// run only), so a problem can be sent to us with Help > Send log.
+// Everything SDL_Log writes also goes to a log file in the app's folder (this
+// run; the run before is kept too), so a problem can be sent with Help > Send
+// log. The Brick's launch script already sends everything else (stderr) to
+// log.txt, so the app keeps its own app-log.txt there.
+#if defined(PL_BRICK)
+constexpr const char* kLogName = "app-log";
+#else
+constexpr const char* kLogName = "log";
+#endif
 std::FILE* gLogFile = nullptr;
 SDL_LogOutputFunction gDefaultLog = nullptr;
 void* gDefaultLogData = nullptr;
 void SDLCALL logToFile(void*, int category, SDL_LogPriority priority, const char* message) {
+#if defined(PL_BRICK)
+    // Write each line through at once: the player may switch the Brick off
+    // instead of quitting, and the text would otherwise never reach the card.
+    (void)category, (void)priority;
+    std::fprintf(stderr, "%s\n", message);
+    std::fflush(stderr);
+#else
     if (gDefaultLog) gDefaultLog(gDefaultLogData, category, priority, message);
+#endif
     if (gLogFile) {
         std::fprintf(gLogFile, "%s\n", message);
         std::fflush(gLogFile);
+#if defined(PL_BRICK)
+        fdatasync(fileno(gLogFile));
+#endif
     }
 }
 }  // namespace
-#endif
 
-#if defined(PL_BRICK)
-namespace {
-// The Brick's log goes to a file on the SD card. Write each line through at
-// once: the player may switch the Brick off instead of quitting, and the text
-// would otherwise never reach the card.
-void SDLCALL logToFile(void*, int, SDL_LogPriority, const char* message) {
-    std::fprintf(stderr, "%s\n", message);
-    std::fflush(stderr);
-    fdatasync(STDERR_FILENO);
-}
-}  // namespace
-#endif
 
 bool App::init(int argc, char** argv) {
 #if defined(PL_BRICK)
-    SDL_SetLogOutputFunction(logToFile, nullptr);
     // Players switch the Brick off instead of quitting; anything still only
     // in memory then never reaches the SD card (and FAT can get damaged).
     // Push saves and settings to the card every few seconds, off the game thread.
@@ -102,16 +105,15 @@ bool App::init(int argc, char** argv) {
         showMenu_ = false;
     }
     paths_ = AppPaths::create();
-#if !defined(PL_BRICK)
     if (!gLogFile) {
         // Keep the last run's log too: players often restart before sending it.
-        SDL_RenamePath((paths_.data + "log.txt").c_str(), (paths_.data + "log-previous.txt").c_str());
-        gLogFile = std::fopen((paths_.data + "log.txt").c_str(), "w");
+        const std::string base = paths_.data + kLogName;
+        SDL_RenamePath((base + ".txt").c_str(), (base + "-previous.txt").c_str());
+        gLogFile = std::fopen((base + ".txt").c_str(), "w");
         SDL_GetLogOutputFunction(&gDefaultLog, &gDefaultLogData);
         SDL_SetLogOutputFunction(logToFile, nullptr);
         SDL_Log("PocketLink %s on %s", updater::currentVersion(), SDL_GetPlatform());
     }
-#endif
     net::initPlatform();
     net::initWebSocketPlatform();
     sync_ = std::make_unique<SaveSync>(paths_.data + "sync.json");
@@ -1375,10 +1377,10 @@ void App::startUpdateCheck(bool manual) {
 // Brick without taking out the SD card). The player passes on the short code shown.
 void App::sendLog() {
     std::string server = serverUrl();
-    std::string path = paths_.data + "log.txt";
+    std::string path = paths_.data + kLogName + ".txt";
     logResult_.clear();
     std::fflush(stderr);
-    const std::string previous = paths_.data + "log-previous.txt";
+    const std::string previous = paths_.data + kLogName + "-previous.txt";
     logSend_ = std::async(std::launch::async, [server, path, previous] {
         auto read = [](const std::string& p) {
             std::ifstream f(p, std::ios::binary);
